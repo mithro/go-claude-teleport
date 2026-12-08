@@ -65,6 +65,16 @@ func (a *app) teleportOptions(f teleportFlags, args []string) (orchestrate.Optio
 	if f.From != "" {
 		o.Direction, o.Target = "from", f.From
 	}
+	o.DestProfile = f.DestProfile
+	if f.DestConfigDir != "" {
+		o.DestConfigDir = filepath.Clean(f.DestConfigDir)
+	}
+	// With --from this host is the destination, so --config-dir (the local
+	// config dir) says where the session goes, exactly as it says where a
+	// session comes from with --to.
+	if o.Direction == "from" && a.configDir != "" && o.DestProfile == "" && o.DestConfigDir == "" {
+		o.DestConfigDir = filepath.Clean(a.configDir)
+	}
 	if f.DestPath != "" && !filepath.IsAbs(f.DestPath) {
 		return orchestrate.Options{}, fmt.Errorf("--dest-path %q must be absolute", f.DestPath)
 	}
@@ -90,6 +100,17 @@ func (a *app) runTeleport(ctx context.Context, f teleportFlags, args []string) i
 // drive it directly for the Options no flag can express (LocalDest) instead
 // of duplicating this sequence (finding A16).
 func (a *app) teleport(ctx context.Context, o orchestrate.Options, dryRun bool) int {
+	// With --from this machine is the destination, and the config dir
+	// named for it is taken at the user's word — but it must be there
+	// already: a mistyped path would otherwise be created and filled with
+	// a session. Checked here, when a teleport starts, and not where the
+	// endpoints of a stored job are opened: continue and abandon must
+	// still work on a job whose directory has since gone.
+	if o.Direction == "from" && o.DestConfigDir != "" {
+		if fi, err := os.Stat(o.DestConfigDir); err != nil || !fi.IsDir() {
+			return a.fail(Exit(ExitRefused, "destination config dir %s is not an existing directory on this machine; nothing is created for a teleport (start Claude with it once, or create the profile, first)", o.DestConfigDir))
+		}
+	}
 	src, dst, closeFn, err := a.endpoints(ctx, o)
 	if err != nil {
 		return a.fail(err)
@@ -224,6 +245,12 @@ func continueFlags(stored, given orchestrate.Options, liveRunner bool) (notes []
 		}
 		notes = append(notes, fmt.Sprintf("  --tmux-session %s: this job was planned against %s and keeps it (abandon it to start over elsewhere)", given.TmuxSession, was))
 	}
+	if given.DestProfile != "" && given.DestProfile != stored.DestProfile {
+		notes = append(notes, fmt.Sprintf("  --dest-profile %s: this job was planned against %s and keeps it (abandon it to start over elsewhere)", given.DestProfile, storedConfigDir(stored)))
+	}
+	if given.DestConfigDir != "" && given.DestConfigDir != stored.DestConfigDir {
+		notes = append(notes, fmt.Sprintf("  --dest-config-dir %s: this job was planned against %s and keeps it (abandon it to start over elsewhere)", given.DestConfigDir, storedConfigDir(stored)))
+	}
 	if given.TmuxSocket != "" && given.TmuxSocket != stored.TmuxSocket {
 		was := stored.TmuxSocket
 		if was == "" {
@@ -232,6 +259,14 @@ func continueFlags(stored, given orchestrate.Options, liveRunner bool) (notes []
 		notes = append(notes, fmt.Sprintf("  --tmux-socket %s: this job was planned against %s and keeps it (abandon it to start over elsewhere)", given.TmuxSocket, was))
 	}
 	return notes, updated, changed
+}
+
+// storedConfigDir names the destination config dir a stored job uses.
+func storedConfigDir(stored orchestrate.Options) string {
+	if stored.DestConfigDir != "" {
+		return stored.DestConfigDir
+	}
+	return "the destination's default config dir"
 }
 
 // noteContinueFlags prints continueFlags' notes and persists the options
@@ -504,19 +539,30 @@ func (a *app) follow(ctx context.Context, j *job.Journal, bang bool, base job.St
 	return code
 }
 
-// startFailureHint advises on a failed start step. The standing advice
-// assumes the destination Claude never came up — usually because it is
-// not logged in there. A Claude waiting at its first-run TRUST dialog did
-// come up, and the confirm error already names the host, the pane and the
-// exact continue command (ruling R-P3-TRUST-1 item 2), so repeating the
-// `/login` line over it would send the user hunting a login problem that
-// does not exist — which is what the first real teleport printed.
+// startFailureHint advises on a failed start step.
+//
+// A Claude waiting at its first-run TRUST dialog did come up, and the
+// confirm error already names the host, the pane and the exact continue
+// command (ruling R-P3-TRUST-1 item 2), so nothing is added to it.
+//
+// Otherwise the destination Claude never registered, and there is no one
+// reason for that: not logged in, a launcher that refused the session, a
+// binary that is not there. The standing "log in there" line guessed the
+// first for all of them, and sent a real teleport that had hit the
+// second hunting a login problem that did not exist. When the error
+// carries the pane's own last lines (remote.PaneTailMarker) those are the
+// answer and the hint points at them; a missing login stays the example,
+// because it is still the commonest cause, but it is no longer asserted.
 func startFailureHint(w io.Writer, jobID, stepErr string) {
 	if strings.Contains(stepErr, remote.TrustPromptWaiting) {
 		nextHint(w, jobID)
 		return
 	}
-	fmt.Fprintln(w, "the destination Claude did not resume — log in there (`claude` then /login) and run: claude-teleport continue", jobID)
+	if strings.Contains(stepErr, remote.PaneTailMarker) {
+		fmt.Fprintln(w, "the destination Claude did not resume — the destination pane's last lines are shown above; fix what they report (if it is not logged in there: `claude` then /login), then run: claude-teleport continue", jobID)
+		return
+	}
+	fmt.Fprintln(w, "the destination Claude did not resume — if it is not logged in there, log in (`claude` then /login); then run: claude-teleport continue", jobID)
 }
 
 func tailLog(path string, n int) []string {

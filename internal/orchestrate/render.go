@@ -30,6 +30,7 @@ func (p *Plan) Render(w io.Writer) {
 	}
 	fmt.Fprintf(w, "Move     %s %s%s\n", strings.ToUpper(p.Options.Direction[:1])+p.Options.Direction[1:], p.DestInfo.Hostname, via)
 	fmt.Fprintf(w, "  claude %s -> %s\n", p.SourceInfo.ClaudeVersion, p.DestInfo.ClaudeVersion)
+	p.renderConfigDirs(w)
 	if !p.PathMap.Empty() {
 		fmt.Fprintln(w, "Paths")
 		for _, m := range p.PathMap {
@@ -47,6 +48,32 @@ func (p *Plan) Render(w io.Writer) {
 		p.Drift.Render(w) // claudecfg.Report.Render already redacts secret values
 	}
 	p.renderFileSummary(w)
+}
+
+// renderConfigDirs says which Claude config dir (profile) the session
+// comes out of and which it goes into, and why that one. It is printed
+// only when a host has a choice or the two differ: on a pair of hosts
+// that each have just ~/.claude there is nothing to say.
+func (p *Plan) renderConfigDirs(w io.Writer) {
+	src, dst := p.SourceInfo.ConfigDir, p.DestInfo.ConfigDir
+	if src == "" || dst == "" {
+		return
+	}
+	plain := sameDir(src, session.DefaultConfigDir(p.SourceInfo.Home)) && sameDir(dst, session.DefaultConfigDir(p.DestInfo.Home))
+	if plain && len(p.SourceInfo.Profiles) <= 1 && len(p.DestInfo.Profiles) <= 1 {
+		return
+	}
+	fmt.Fprintf(w, "  config %s -> %s\n", describeDir(p.SourceInfo.Home, src), describeDir(p.DestInfo.Home, dst))
+	if p.DestConfigWhy != "" {
+		fmt.Fprintf(w, "         destination: %s\n", p.DestConfigWhy)
+	}
+	// claude-profile is installed but the `claude` this tool found is not
+	// its launcher: say what that means for ~/.claude rather than refuse,
+	// because the pane's shell may well find a different `claude`.
+	if p.DestInfo.HasClaudeProfile && !p.DestInfo.ClaudeIsProfileLauncher && sameDir(dst, session.DefaultConfigDir(p.DestInfo.Home)) {
+		fmt.Fprintf(w, "         note: %s has claude-profile, which keeps %s for Claude Desktop; if `claude` in its tmux panes is claude-profile, the session will not resume there — choose a profile with --dest-profile (%s)\n",
+			p.DestInfo.Hostname, dst, session.ProfileLabels(p.DestInfo.Profiles))
+	}
 }
 
 // renderTmux prints the destination tmux placement. Group and WindowName

@@ -24,7 +24,7 @@ func renderRemoteSessions(ctx context.Context, w io.Writer, ep remote.Endpoint, 
 	if asJSON {
 		out := make([]listRow, len(rows))
 		for i, r := range rows {
-			out[i] = listRow{ID: string(r.ID), State: r.State, Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Last: r.LastTS, Tmux: r.Tmux, Host: host}
+			out[i] = listRow{ID: string(r.ID), State: r.State, Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Last: r.LastTS, Tmux: r.Tmux, Host: host, Profile: r.Profile, ConfigDir: r.ConfigDir}
 		}
 		b, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
@@ -37,9 +37,25 @@ func renderRemoteSessions(ctx context.Context, w io.Writer, ep remote.Endpoint, 
 	// both) alongside the extra HOST column — PID is always blank here
 	// (remote.SessionSummary has no pid field: only the LOCAL registry
 	// scan can name one), TMUX comes straight from SessionSummary.Tmux.
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "HOST\tID\tSTATE\tNAME\tPID\tCWD\tBRANCH\tTMUX\tLAST ACTIVE")
+	//
+	// The PROFILE column appears only when the rows come from more than
+	// one config dir, as in the local table.
+	dirs := map[string]bool{}
 	for _, r := range rows {
+		dirs[r.ConfigDir] = true
+	}
+	withProfile := len(dirs) > 1
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	if withProfile {
+		fmt.Fprintln(tw, "HOST\tID\tSTATE\tPROFILE\tNAME\tPID\tCWD\tBRANCH\tTMUX\tLAST ACTIVE")
+	} else {
+		fmt.Fprintln(tw, "HOST\tID\tSTATE\tNAME\tPID\tCWD\tBRANCH\tTMUX\tLAST ACTIVE")
+	}
+	for _, r := range rows {
+		if withProfile {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", host, r.ID.Short(), r.State, profileLabel(r.Profile, r.ConfigDir), r.Name, "", r.Cwd, r.Branch, r.Tmux, r.LastTS)
+			continue
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", host, r.ID.Short(), r.State, r.Name, "", r.Cwd, r.Branch, r.Tmux, r.LastTS)
 	}
 	return tw.Flush()

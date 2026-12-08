@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mithro/go-claude-teleport/internal/job"
+	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/transfer"
 )
@@ -59,6 +60,13 @@ func statusCmd() *cobra.Command {
 	return cmd
 }
 
+func orDefault(dir string) string {
+	if dir == "" {
+		return "(default)"
+	}
+	return dir
+}
+
 func renderStatus(w io.Writer, j *job.Journal, m *transfer.Manifest, logTail []string) {
 	fmt.Fprintf(w, "job %s: %s %s -> %s\n", j.ID, j.Direction, j.SourceHost, j.DestHost)
 	outcome := j.Outcome
@@ -68,6 +76,11 @@ func renderStatus(w io.Writer, j *job.Journal, m *transfer.Manifest, logTail []s
 	fmt.Fprintf(w, "created %s, updated %s, outcome: %s\n", j.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), j.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"), outcome)
 	if j.RunnerPID > 0 {
 		fmt.Fprintf(w, "runner pid %d\n", j.RunnerPID)
+	}
+	// Which Claude config dir (profile) on each host the job works in —
+	// where to look for the session, and what `continue` will use.
+	if p, err := orchestrate.PlanFromJournal(j); err == nil && (p.Options.SourceConfigDir != "" || p.Options.DestConfigDir != "") {
+		fmt.Fprintf(w, "config dirs: %s -> %s\n", orDefault(p.Options.SourceConfigDir), orDefault(p.Options.DestConfigDir))
 	}
 	fmt.Fprintln(w, "steps:")
 	for _, s := range j.Steps {

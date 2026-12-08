@@ -6,6 +6,8 @@ package remote
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/mithro/go-claude-teleport/internal/session"
 )
 
 type HostInfo struct {
@@ -25,6 +27,21 @@ type HostInfo struct {
 	ClaudeVersion    string `json:"claude_version"`
 	ClaudeVersionErr string `json:"claude_version_err,omitempty"` // `claude --version` failed; message, not swallowed
 	HasClaudeResume  bool   `json:"has_claude_resume"`            // go-tmux-saver's claude-resume on PATH
+
+	// Profiles is every Claude config dir on the host
+	// (session.Paths.AllProfiles): the one this endpoint is rooted at
+	// first — ConfigDir above — then $HOME/.claude and each ~/.claude-NAME
+	// that Claude Code has used. The driver picks the destination's from
+	// this list.
+	Profiles []session.Profile `json:"profiles,omitempty"`
+	// HasClaudeProfile says claude-profile is installed here.
+	HasClaudeProfile bool `json:"has_claude_profile,omitempty"`
+	// ClaudeIsProfileLauncher says the `claude` found here (ClaudePath) IS
+	// claude-profile's launcher — a symlink to it — rather than Claude
+	// Code itself. That launcher keeps $HOME/.claude for Claude Desktop
+	// and refuses to resume a session there, so a teleport into the
+	// default config dir of such a host can never start.
+	ClaudeIsProfileLauncher bool `json:"claude_is_profile_launcher,omitempty"`
 }
 
 // StreamKind names the bulk channels. Direction is NOT a property of the

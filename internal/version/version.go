@@ -45,4 +45,16 @@ var Version = "dev"
 // was discoverable, or opening a second session of that name on the wrong
 // server. Both are wrong answers rather than errors, which is exactly the
 // kind of mismatch the protocol version exists to prevent.
-const Protocol = 4
+//
+// Bumped to 5 by the profile work: a host can hold several Claude config
+// dirs (claude-profile's ~/.claude-NAME), and an endpoint is now told
+// which one a teleport is about. Two new ops (use-config-dir,
+// locate-session) carry that; a protocol-4 peer answers "unknown op", and
+// if it were simply left at its default it would install the session
+// into ~/.claude — the wrong profile, silently, which is the whole defect
+// this fixes. HostInfo also gained Profiles/HasClaudeProfile/
+// ClaudeIsProfileLauncher (the driver picks the destination's config dir
+// from them), ResolveSession looks in every config dir, and the
+// placeholder command line typed into a pane may carry --config-dir,
+// which an older claude-teleport on that host would accept but not act on.
+const Protocol = 5

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -19,6 +20,8 @@ type teleportFlags struct {
 	Via            []string
 	SSHOptions     []string // -o KEY=VALUE
 	DestPath       string
+	DestProfile    string
+	DestConfigDir  string
 	Maps           []string
 	State          string
 	AllowDrift     bool
@@ -62,6 +65,12 @@ func (f *teleportFlags) validate(args []string, bare bool) error {
 	}
 	if _, err := session.ParseMappings(f.Maps); err != nil {
 		return Exit(ExitUsage, "%v", err)
+	}
+	if f.DestProfile != "" && f.DestConfigDir != "" {
+		return Exit(ExitUsage, "--dest-profile and --dest-config-dir are mutually exclusive")
+	}
+	if f.DestConfigDir != "" && !filepath.IsAbs(f.DestConfigDir) {
+		return Exit(ExitUsage, "--dest-config-dir %q must be absolute", f.DestConfigDir)
 	}
 	if len(args) > 2 {
 		return Exit(ExitUsage, "too many arguments: expected [<session>] or <tmux-session> <window>")
@@ -123,6 +132,8 @@ func (a *app) rootCmd() *cobra.Command {
 	f.StringArrayVar(&tf.Via, "via", nil, "jump host, repeatable")
 	f.StringArrayVarP(&tf.SSHOptions, "option", "o", nil, "ssh option KEY=VALUE")
 	f.StringVar(&tf.DestPath, "dest-path", "", "destination cwd")
+	f.StringVar(&tf.DestProfile, "dest-profile", "", "destination claude-profile profile (~/.claude-NAME; \"default\" is ~/.claude)")
+	f.StringVar(&tf.DestConfigDir, "dest-config-dir", "", "destination Claude config dir (an existing one)")
 	f.StringArrayVar(&tf.Maps, "map", nil, "path prefix rewrite SRC=DST")
 	f.StringVar(&tf.State, "state", "auto", "destination end state")
 	f.BoolVar(&tf.AllowDrift, "allow-config-drift", false, "downgrade blocking drift to warnings")
@@ -140,7 +151,7 @@ func (a *app) rootCmd() *cobra.Command {
 	root.PersistentFlags().BoolVar(&tf.JSON, "json", false, "machine-readable output")
 	root.PersistentFlags().BoolVarP(&tf.Verbose, "verbose", "v", false, "verbose logging")
 	root.PersistentFlags().BoolVarP(&tf.Quiet, "quiet", "q", false, "quiet logging")
-	root.PersistentFlags().StringVar(&a.configDir, "config-dir", "", "local CLAUDE_CONFIG_DIR override")
+	root.PersistentFlags().StringVar(&a.configDir, "config-dir", "", "the Claude config dir to use on this machine (default: every profile is searched)")
 	a.flags = &tf
 
 	root.AddCommand(a.versionCmd(), a.internalFreezerCmd(), a.placeholderCmd(), newInspectCmd(a), a.listCmd(), a.compareConfigCmd(), newDoctorCmd(a))
@@ -186,7 +197,14 @@ func (a *app) resolveSession(args []string) (*session.Session, error) {
 	if err != nil {
 		return nil, Exit(ExitUsage, "%v", err)
 	}
-	s, err := session.Resolve(p, sel, a.probe())
+	// Every config dir on this host, not only the one the environment
+	// names: the session's own Paths say which it was found in. With
+	// --config-dir the user has said which one, and only it is searched.
+	resolve := session.ResolveAcross
+	if a.configDir != "" {
+		resolve = session.Resolve
+	}
+	s, err := resolve(p, sel, a.probe())
 	if errors.Is(err, session.ErrNotFound) {
 		return nil, Exit(ExitRefused, "%v", err)
 	}

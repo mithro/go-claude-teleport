@@ -62,7 +62,25 @@ func (a *app) endpoints(ctx context.Context, o orchestrate.Options) (remote.Endp
 	if err := a.ensurePaths(); err != nil {
 		return nil, nil, nil, err
 	}
-	local := a.localEndpoint(ctx, a.paths)
+	// This host's side is rooted at the config dir the options record for
+	// it, when they do: a stored job's (the detached runner and `continue`
+	// do not see the --config-dir the job was started with), or the one
+	// --dest-config-dir names for a --from. It is the user's own choice on
+	// the user's own machine, so it is taken as given here; the far side's
+	// is only ever one that host already knows (remote.Local.UseConfigDir,
+	// reached through orchestrate.Bind and Preflight).
+	localDir := o.SourceConfigDir
+	if o.Direction == "from" {
+		localDir = o.DestConfigDir
+	}
+	localPaths := a.paths
+	if localDir != "" {
+		localPaths = localPaths.WithConfigDir(localDir)
+	}
+	local := a.localEndpoint(ctx, localPaths)
+	// --config-dir on the source side says which config dir the session is
+	// in: only that one is searched.
+	local.OwnConfigDirOnly = o.Direction != "from" && a.configDir != ""
 	var other remote.Endpoint
 	closeFn := func() {}
 	if o.LocalDest != nil {

@@ -46,10 +46,20 @@ type LocalOptions struct {
 // Local is the in-process implementation used on whichever side is local
 // and by Server.
 type Local struct {
-	paths    session.Paths
-	selfExe  string
-	opts     LocalOptions
-	Hostname string
+	paths session.Paths
+	// base is the Paths this endpoint was created with: the config dir
+	// the host's own environment names. It stays one of the host's config
+	// dirs after UseConfigDir has moved paths somewhere else, even when it
+	// follows no naming convention that discovery would find again.
+	base session.Paths
+
+	// OwnConfigDirOnly makes ResolveSession look in this endpoint's own
+	// config dir alone instead of every profile on the host: the user
+	// named it (--config-dir).
+	OwnConfigDirOnly bool
+	selfExe          string
+	opts             LocalOptions
+	Hostname         string
 
 	mu       sync.Mutex
 	freezers map[int]*procx.Freezer
@@ -71,7 +81,7 @@ func NewLocal(p session.Paths, selfExe string, opts LocalOptions) *Local {
 		opts.Sleep = time.Sleep
 	}
 	host, _ := os.Hostname()
-	return &Local{paths: p, selfExe: selfExe, opts: opts, Hostname: host, freezers: map[int]*procx.Freezer{},
+	return &Local{paths: p, base: p, selfExe: selfExe, opts: opts, Hostname: host, freezers: map[int]*procx.Freezer{},
 		procs: func() (*procx.Table, error) { return procx.Scan(opts.ProcRoot) }}
 }
 
@@ -94,9 +104,13 @@ func (l *Local) Hello(ctx context.Context) (HostInfo, error) {
 	// HK-3's stripped-PATH problem as `claude` is; resolve it the same way.
 	_, ok := resolveExe("claude-resume", l.paths.Home)
 	info.HasClaudeResume = ok
+	info.Profiles = l.allProfiles()
+	profilePath, hasProfile := resolveExe("claude-profile", l.paths.Home)
+	info.HasClaudeProfile = hasProfile
 	if claudePath, ok := resolveExe("claude", l.paths.Home); ok {
 		info.HasClaude = true
 		info.ClaudePath = claudePath
+		info.ClaudeIsProfileLauncher = isProfileLauncher(claudePath, profilePath)
 		cmd := exec.CommandContext(ctx, claudePath, "--version")
 		out, verr := cmd.Output()
 		if verr != nil {
@@ -181,10 +195,42 @@ func firstLine(s string) string {
 	return s
 }
 
-func (l *Local) Paths() session.Paths { return l.paths }
+func (l *Local) Paths() session.Paths {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.paths
+}
 
+// isProfileLauncher reports whether claudePath is claude-profile under
+// another name. claude-profile installs its launcher as a symlink called
+// `claude` (invoked that way, every argument goes to the Claude it starts
+// in the profile it picks), so resolving the link is what tells the two
+// apart; the resolved name is checked as well so that a launcher found in
+// a different directory from the claude-profile on PATH still counts.
+func isProfileLauncher(claudePath, profilePath string) bool {
+	real, err := filepath.EvalSymlinks(claudePath)
+	if err != nil {
+		return false
+	}
+	if filepath.Base(real) == "claude-profile" {
+		return true
+	}
+	if profilePath == "" {
+		return false
+	}
+	realProfile, err := filepath.EvalSymlinks(profilePath)
+	return err == nil && real == realProfile
+}
+
+// ResolveSession looks in every config dir on the host, not only the one
+// this endpoint is rooted at (session.ResolveAcross): the returned
+// Session's Paths name the one it was found in, and the driver re-roots
+// the endpoint there with UseConfigDir before asking anything else.
 func (l *Local) ResolveSession(ctx context.Context, sel session.Selector) (*session.Session, error) {
-	return session.Resolve(l.paths, sel, l.opts.Probe)
+	if l.OwnConfigDirOnly {
+		return session.Resolve(l.paths, sel, l.opts.Probe)
+	}
+	return session.ResolveAcross(l.paths, sel, l.opts.Probe)
 }
 
 func (l *Local) InventorySession(ctx context.Context, id session.ID) (*session.Inventory, *session.Usage, error) {
