@@ -37,12 +37,22 @@ Session selector (<session>), in order of resolution:
   4. <tmux-session> <window> (window by index or name): the pane's running
      Claude or its placeholder identifies the session
 With --from, selection runs on the remote (the source) with the same rules.
+Every Claude config dir on the source is searched: ~/.claude and each
+~/.claude-NAME profile. --config-dir DIR restricts the search to one.
+
+Profiles (claude-profile, or any CLAUDE_CONFIG_DIR): the destination config
+dir is --dest-profile/--dest-config-dir if given, else where the session
+already is on the destination, else the profile with the same name as the
+source's, else ~/.claude. The plan prints the choice and why.
 
 Options:
   --via HOST              jump host(s), repeatable, outermost first; composes with ProxyJump
   -o KEY=VALUE            ssh option override (User, Port, IdentityFile, StrictHostKeyChecking, ...)
   --dest-path DIR         put the session's cwd at DIR instead of the same path (implies a --map)
   --map SRC=DST           extra path prefix rewrite, repeatable
+  --dest-profile NAME     put the session in the destination's profile NAME
+                          (~/.claude-NAME; "default" is ~/.claude)
+  --dest-config-dir DIR   the same, naming the destination config dir itself
   --state auto|running|suspended|idle
                           destination end state; auto preserves the source state
   --allow-config-drift    turn blocking configuration drift into warnings
@@ -57,7 +67,8 @@ Options:
   --dry-run               preflight and plan only; nothing touched, nothing frozen
   --exit-timeout D        wait for the source Claude to exit (default 30s)
   --start-timeout D       wait for the destination Claude to resume (default 90s)
-  --config-dir DIR        local CLAUDE_CONFIG_DIR override
+  --config-dir DIR        the config dir to use on this machine: where to look
+                          for the session, or with --from where to put it
   --log FILE              additional log destination
   --json                  machine-readable output for status, list, inspect, compare-config
   -v, --verbose / -q, --quiet
@@ -67,7 +78,8 @@ Exit codes:
   0 success; 1 teleport failed (job left resumable); 2 usage; 3 preflight
   refused (drift, collision, unsupported state) — nothing touched; 4 remote
   unreachable / version mismatch; 5 confirmation failed (destination Claude
-  did not resume, e.g. not logged in); 6 interrupted (job resumable).
+  did not resume; the error quotes the destination pane); 6 interrupted
+  (job resumable).
 
 Environment honoured: CLAUDE_CONFIG_DIR, HOME, XDG_DATA_HOME,
 CLAUDE_CODE_SESSION_ID, CLAUDE_PID, TMUX, TMUX_PANE, SSH_AUTH_SOCK.`

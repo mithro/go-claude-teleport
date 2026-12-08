@@ -212,6 +212,43 @@ func TestDiffFFCandidateRecordReflow(t *testing.T) {
 	}
 }
 
+// TestDiffFFCandidateReencodedJSONDocument is the .json counterpart of the
+// record-reflow case, for a destination left by the re-encoding rewrite:
+// session.RewriteJSON used to re-indent and key-sort every .json session
+// file, and now sends the source's own bytes. A sidecar that has not
+// changed since the previous teleport therefore differs in hash from the
+// incoming copy; it must be an ff-candidate (same document), not a
+// collision — while a document that really differs still is one.
+func TestDiffFFCandidateReencodedJSONDocument(t *testing.T) {
+	dest := t.TempDir()
+	staging := filepath.Join(t.TempDir(), "staging")
+	incoming := `{"path":"/home/bob/work/x","done":false,"n":1.50}`
+	m := &Manifest{Version: 1, JobID: sid, SessionID: sid}
+	m.Entries = []Entry{
+		{ID: 0, Category: session.CatSession, Dst: filepath.Join(dest, ".claude", "todos", sid+".json"), Size: int64(len(incoming)), Mode: 0o600, SHA256: sha(incoming), FFAllowed: true},
+	}
+	writeFile(t, StagedPath(staging, 0), incoming)
+
+	// As the old implementation wrote it: sorted keys, indented, newline.
+	writeFile(t, m.Entries[0].Dst, "{\n  \"done\": false,\n  \"n\": 1.50,\n  \"path\": \"/home/bob/work/x\"\n}\n")
+	st, err := Diff(context.Background(), m, staging, hostPaths(dest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st[0] != FFCandidate {
+		t.Errorf("re-encoded but equal .json document = %s, want ff-candidate", st[0])
+	}
+
+	writeFile(t, m.Entries[0].Dst, "{\n  \"done\": true,\n  \"n\": 1.50,\n  \"path\": \"/home/bob/work/x\"\n}\n")
+	st, err = Diff(context.Background(), m, staging, hostPaths(dest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st[0] != PresentDifferent {
+		t.Errorf("a .json document with different content = %s, want present-different", st[0])
+	}
+}
+
 // TestDiffPropagatesNonENOENTStagedErrors covers a fix-round-1 finding:
 // stagedState's dir/symlink branches, and Diff's symlink comparison, must
 // only treat os.ErrNotExist as "not staged"/"absent" — any other error (a

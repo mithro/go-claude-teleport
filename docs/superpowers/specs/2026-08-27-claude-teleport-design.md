@@ -516,6 +516,35 @@ differ. It is applied to:
   (`project`), the `~/.claude.json` project key;
 - file-history and task files (they contain absolute paths in JSON).
 
+**Amendment (token-level rewrite):** the rewrite no longer decodes and
+re-encodes a record. Re-encoding sorted object keys and normalised escapes,
+whitespace and `.json` indentation, so a file in which no path changed
+still arrived with a different hash. Each valid record is now walked as
+bytes and only the string literals (keys and values) the path map actually
+changes are replaced; every other byte, line terminators included, is
+copied through. A file in which nothing is rewritten is byte-identical to
+its source. Two keys that rewrite to the same key both remain.
+
+"Valid" is strict: one JSON value with nothing but whitespace after it. A
+`.jsonl` line with junk after a complete value (`{"a":1}}`) is unparseable
+and copied byte-for-byte, where the re-encoding rewrite read the value and
+silently dropped the junk; a `.json` document like that is an error, as
+any other unparseable `.json` is. One consequence for a destination
+written by the older version: its copy of such a line is the cleaned
+record, the incoming one is the original bytes, the two are not
+record-equal, and a re-teleport reports that transcript as
+`present-different` rather than a fast-forward (`--force` applies, same
+session id only). A `.json` file the older version re-encoded is accepted
+as a fast-forward when it is the same document under JSON equality
+(`session.IsSameJSON`). The same strictness applies to the merges of §7.5:
+a `sessions-index.json` or `.claude.json` with junk after its document now
+stops the teleport with a parse error naming the file, which is left
+untouched, instead of being silently rewritten without the junk.
+
+A final `.jsonl` line without a newline is not given one. If Claude Code
+then appends on the destination, its next record lands on that line — the
+same hazard the source file already had.
+
 No rewriting happens inside the git repository; git worktree metadata is
 regenerated rather than rewritten (§8).
 

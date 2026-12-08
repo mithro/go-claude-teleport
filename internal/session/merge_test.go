@@ -154,6 +154,67 @@ func TestAddProjectEntry(t *testing.T) {
 	}
 }
 
+// TestMergesRefuseDocumentWithTrailingJunk pins a consequence of decodeOne
+// being strict about what one JSON document is. A sessions-index.json or
+// .claude.json that is a complete object followed by junk starting with
+// "}" or "]" used to be read as that object, and the merge then rewrote the
+// file without the junk — silently changing a file it did not understand.
+// It is now a parse error naming the file, and the file is left exactly as
+// it was: no rewrite, no backup, no temp file beside it.
+func TestMergesRefuseDocumentWithTrailingJunk(t *testing.T) {
+	for _, junk := range []string{"}", "]", "} garbage\n"} {
+		// sessions-index.json
+		proj := t.TempDir()
+		index := filepath.Join(proj, "sessions-index.json")
+		indexRaw := `{"version":1,"entries":[],"originalPath":"/home/bob/w"}` + junk
+		mustWrite(t, index, indexRaw)
+		err := MergeIndexEntry(proj, IndexEntry{SessionID: string(sidA), FullPath: "/home/bob/x.jsonl", ProjectPath: "/home/bob/w"})
+		if err == nil || !strings.Contains(err.Error(), index) {
+			t.Errorf("MergeIndexEntry with %q after the document: err = %v, want a parse error naming the file", junk, err)
+		}
+		if _, _, err := ReadIndexEntry(proj, sidA); err == nil {
+			t.Errorf("ReadIndexEntry with %q after the document: want an error", junk)
+		}
+		assertOnlyFile(t, index, indexRaw)
+
+		// .claude.json
+		dir := t.TempDir()
+		global := filepath.Join(dir, ".claude.json")
+		globalRaw := `{"projects":{"/home/bob/other":{"hasTrustDialogAccepted":false}},"numStartups":12}` + junk
+		mustWrite(t, global, globalRaw)
+		added, err := AddProjectEntry(global, "/home/bob/w", ProjectEntry{"allowedTools": []any{}})
+		if err == nil || added || !strings.Contains(err.Error(), global) {
+			t.Errorf("AddProjectEntry with %q after the document: added=%v err=%v, want a parse error naming the file", junk, added, err)
+		}
+		assertOnlyFile(t, global, globalRaw)
+		granted, err := GrantProjectTrust(global, "/home/bob/other")
+		if err == nil || granted || !strings.Contains(err.Error(), global) {
+			t.Errorf("GrantProjectTrust with %q after the document: granted=%v err=%v, want a parse error naming the file", junk, granted, err)
+		}
+		assertOnlyFile(t, global, globalRaw)
+	}
+}
+
+// assertOnlyFile checks that path still holds exactly want and that nothing
+// else (a backup, a temp file) appeared in its directory.
+func assertOnlyFile(t *testing.T, path, want string) {
+	t.Helper()
+	if got := mustRead(t, path); got != want {
+		t.Errorf("%s was modified:\n got  %q\n want %q", path, got, want)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("%s: directory now holds %v, want only the file itself", path, names)
+	}
+}
+
 // TestTrustAcceptedReadsTheFlag pins the one field of a project entry the
 // teleport reads rather than copies: real Claude Code 2.1.259 records the
 // first-run trust dialog as projects.<cwd>.hasTrustDialogAccepted.

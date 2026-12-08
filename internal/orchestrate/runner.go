@@ -53,6 +53,15 @@ func RunJob(ctx context.Context, dataDir, jobID string, factory EndpointFactory,
 		return failEarly(err)
 	}
 	defer closeFn()
+	// The factory roots each endpoint at its host's default config dir;
+	// the job's are in its plan. Then follow the session if it changed
+	// config dir on the destination since the last run (configdir.go).
+	if err := Bind(ctx, p.Options, src, dst); err != nil {
+		return failEarly(err)
+	}
+	if err := adoptMovedSession(ctx, p, j, src, dst, logf); err != nil {
+		return failEarly(err)
+	}
 	j.RunnerPID = os.Getpid()
 	j.Finished, j.Outcome = false, ""
 	if err := j.Save(); err != nil {

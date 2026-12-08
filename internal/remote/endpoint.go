@@ -22,6 +22,11 @@ type Endpoint interface {
 
 	// inventories
 	ResolveSession(ctx context.Context, sel session.Selector) (*session.Session, error)
+	// UseConfigDir re-roots the endpoint at another of the host's Claude
+	// config dirs (profiles); LocateSession lists the ones holding id's
+	// transcript. See profiles.go.
+	UseConfigDir(ctx context.Context, dir string) error
+	LocateSession(ctx context.Context, id session.ID) ([]session.Profile, error)
 	InventorySession(ctx context.Context, id session.ID) (*session.Inventory, *session.Usage, error)
 	InventoryHost(ctx context.Context, cwd, claudeVersion string) (*claudecfg.Inventory, error)
 	InventoryGit(ctx context.Context, cwd string) (*gitx.Info, error)

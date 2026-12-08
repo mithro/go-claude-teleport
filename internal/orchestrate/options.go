@@ -40,6 +40,17 @@ type Options struct {
 	Via        []string          `json:"via"`
 	SSHOptions map[string]string `json:"ssh_options"`
 
+	// SourceConfigDir and DestConfigDir are the Claude config dirs
+	// (profiles) the session is read from and installed into. Before
+	// preflight, DestConfigDir is only what --dest-config-dir asked for
+	// and SourceConfigDir is empty; preflight fills both in with what it
+	// resolved, and from then on they are how every process working on
+	// the job roots its endpoints (Bind). DestProfile is --dest-profile:
+	// a profile NAME, resolved against the destination's own list.
+	SourceConfigDir string `json:"source_config_dir,omitempty"`
+	DestConfigDir   string `json:"dest_config_dir,omitempty"`
+	DestProfile     string `json:"dest_profile,omitempty"`
+
 	// LocalDest, when set, makes the destination a second in-process Local
 	// endpoint with these paths instead of an ssh client (tests only; no
 	// flag exposes it).
@@ -78,6 +89,14 @@ type Plan struct {
 	// R-P3-23a). abandon --delete-destination-files reads this field
 	// directly instead of deriving a candidate set from Statuses.
 	InstalledIDs []int `json:"installed_ids"`
+	// InstalledHashes is, for each id in InstalledIDs, the content hash
+	// the manifest gave the entry when this job installed it. Absent for
+	// ids installed by a version that did not record it.
+	InstalledHashes map[int]string `json:"installed_hashes,omitempty"`
+	// DestMovedFrom is the destination config dir the path map places
+	// session files in, when the session has since been followed to
+	// another one (Options.DestConfigDir). See Plan.retargetDest.
+	DestMovedFrom string `json:"dest_moved_from,omitempty"`
 	// DestOwnedIDs is the manifest ids the DESTINATION's own live Claude
 	// owns: once it is running the session in the pane this job opened, it
 	// is the writer of those files and the source's copies are stale
@@ -102,6 +121,13 @@ type Plan struct {
 	// every pass (finding A8).
 	RecordedSrc bool `json:"recorded_src"`
 	RecordedDst bool `json:"recorded_dst"`
+	// DestConfigWhy says, for the plan's reader, why Options.DestConfigDir
+	// is the destination config dir (asked for, the session is already
+	// there, same-named profile, the destination's default).
+	DestConfigWhy string `json:"dest_config_why,omitempty"`
+	// SettledIDs are manifest entries this job installed that the
+	// destination has changed since (see runner.settled).
+	SettledIDs []int `json:"settled_ids,omitempty"`
 }
 
 func (p *Plan) ToJSON() (json.RawMessage, error) { return json.Marshal(p) }

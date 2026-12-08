@@ -51,6 +51,8 @@ var argsPrototypes = map[string]any{
 	OpListSessions:     nil,
 	OpDeleteInstalled:  deleteInstalledArgs{},
 	OpRemoveJob:        removeJobArgs{},
+	OpUseConfigDir:     useConfigDirArgs{},
+	OpLocateSession:    locateSessionArgs{},
 }
 
 func TestEveryDispatchedOpDeclaresItsArgsType(t *testing.T) {
