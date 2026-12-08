@@ -13,6 +13,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/transfer"
+	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
 // --config-dir says which config dir: a session that is only in another
@@ -76,6 +77,10 @@ func TestFromRefusesADestinationConfigDirThatDoesNotExist(t *testing.T) {
 // search: --config-dir ~/.claude must not plan a session that is only in
 // another profile.
 func TestTeleportConfigDirFlagRestrictsTheSearch(t *testing.T) {
+	// The fake claude, first in PATH on both sides: preflight asks each
+	// host for its Claude Code version.
+	claudeDir := harness.Build(t)
+	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
 	remoteEnv, _ := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
