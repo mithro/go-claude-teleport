@@ -72,10 +72,49 @@ func TestFromRefusesADestinationConfigDirThatDoesNotExist(t *testing.T) {
 	}
 }
 
+// The same for the teleport itself, where the source endpoint does the
+// search: --config-dir ~/.claude must not plan a session that is only in
+// another profile.
+func TestTeleportConfigDirFlagRestrictsTheSearch(t *testing.T) {
+	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	remoteEnv, _ := testEnv(t)
+	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
+	target, opts, localHome := remoteHost(t, remoteEnv)
+	localEnv := []string{"HOME=" + localHome, "USER=alice", "PATH=" + os.Getenv("PATH"), "TMUX_TMPDIR=" + noTmux}
+	def := filepath.Join(localHome, ".claude")
+	os.MkdirAll(filepath.Join(def, "projects"), 0o700)
+	work := profileDir(t, localHome, "work")
+	cwd := filepath.Join(localHome, "proj")
+	os.MkdirAll(cwd, 0o755)
+	writeProfileTranscript(t, work, cwd, tsid, "2026-01-02T00:00:00Z")
+
+	var out, errOut bytes.Buffer
+	args := append([]string{"--to", target, "--dry-run", "--config-dir", def, tsid}, opts...)
+	code := Main(args, strings.NewReader(""), &out, &errOut, localEnv)
+	if code != ExitUsage || !strings.Contains(errOut.String(), "session not found") || strings.Contains(out.String(), "Plan") {
+		t.Errorf("--config-dir ~/.claude planned a session of another profile: exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	args = append([]string{"--to", target, "--dry-run", "--config-dir", work, tsid}, opts...)
+	if code := Main(args, strings.NewReader(""), &out, &errOut, localEnv); code != ExitOK || !strings.Contains(out.String(), work) {
+		t.Errorf("--config-dir of the right profile: exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+}
+
 // The job's destination profile was removed after the job was planned.
 // abandon must still finish: before, the refusal to root the destination
 // there stopped it, and the job could be neither continued nor abandoned.
 func TestAbandonCompletesWhenTheDestinationProfileIsGone(t *testing.T) {
+	for _, direction := range []string{"to", "from"} {
+		t.Run(direction, func(t *testing.T) { abandonWithMissingDestProfile(t, direction) })
+	}
+}
+
+// abandonWithMissingDestProfile: with "to" the destination is the remote
+// host, which refuses to root itself at a directory it does not have;
+// with "from" it is this machine, where the directory is simply not there.
+func abandonWithMissingDestProfile(t *testing.T, direction string) {
 	remoteEnv, remoteHome := testEnv(t)
 	target, opts, localHome := remoteHost(t, remoteEnv)
 	sshOpts := map[string]string{}
@@ -87,13 +126,16 @@ func TestAbandonCompletesWhenTheDestinationProfileIsGone(t *testing.T) {
 	}
 	localEnv := []string{"HOME=" + localHome, "USER=alice", "PATH=/usr/bin:/bin"}
 	gone := filepath.Join(remoteHome, ".claude-gone")
+	if direction == "from" {
+		gone = filepath.Join(localHome, ".claude-gone")
+	}
 
 	localDataDir := filepath.Join(localHome, ".local", "share", "claude-teleport")
 	j, err := job.New(localDataDir, tsid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	j.SessionID, j.Direction = tsid, "to"
+	j.SessionID, j.Direction = tsid, direction
 	j.SourceHost, j.DestHost = "src.example", "dest.example"
 	m := &transfer.Manifest{Version: 1, JobID: tsid, SessionID: tsid}
 	if err := m.Save(j.ManifestPath()); err != nil {
@@ -105,7 +147,7 @@ func TestAbandonCompletesWhenTheDestinationProfileIsGone(t *testing.T) {
 		DestInfo:     remote.HostInfo{Hostname: "dest.example"},
 		ManifestPath: j.ManifestPath(),
 		Options: orchestrate.Options{
-			Direction: "to", Target: target, SSHOptions: sshOpts,
+			Direction: direction, Target: target, SSHOptions: sshOpts,
 			Selector: session.Selector{ID: session.ID(tsid)}, State: "auto",
 			ExitTimeout: 10 * time.Second, StartTimeout: 10 * time.Second,
 			DestConfigDir: gone,
@@ -123,8 +165,12 @@ func TestAbandonCompletesWhenTheDestinationProfileIsGone(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("exit %d\n%s%s", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "warning") || !strings.Contains(errOut.String(), gone) {
+	// The remote refuses, and says so; locally there is nothing to refuse.
+	if direction == "to" && (!strings.Contains(errOut.String(), "warning") || !strings.Contains(errOut.String(), gone)) {
 		t.Errorf("the missing config dir must be reported:\n%s", errOut.String())
+	}
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("abandon created %s", gone)
 	}
 	got, _, err := job.Open(localDataDir, tsid)
 	if err != nil {

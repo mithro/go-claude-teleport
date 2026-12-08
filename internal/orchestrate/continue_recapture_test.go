@@ -134,10 +134,12 @@ func TestPlaceMovedNeedsNoConfigDirMapping(t *testing.T) {
 		t.Errorf("stored manifest: %s", saved.Entries[0].Dst)
 	}
 	// What a re-capture builds: placed by the path map, then moved.
-	rebuilt := &transfer.Manifest{Entries: []transfer.Entry{entry, {ID: 1, Dst: "/home/u/.claude-ab/keep"}, {ID: 2, Dst: "/home/u/repo/f"}}}
+	// A repository that sits INSIDE the old config dir is not session
+	// content: the move did not take it, so it stays.
+	rebuilt := &transfer.Manifest{Entries: []transfer.Entry{entry, {ID: 1, Dst: "/home/u/.claude-ab/keep"}, {ID: 2, Dst: "/home/u/.claude-a/skills/repo/f", Category: session.CatRepo}}}
 	p.placeMoved(rebuilt)
 	got := []string{rebuilt.Entries[0].Dst, rebuilt.Entries[1].Dst, rebuilt.Entries[2].Dst}
-	want := []string{"/home/u/.claude-b/projects/p/x.jsonl", "/home/u/.claude-ab/keep", "/home/u/repo/f"}
+	want := []string{"/home/u/.claude-b/projects/p/x.jsonl", "/home/u/.claude-ab/keep", "/home/u/.claude-a/skills/repo/f"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("placed %v, want %v", got, want)
 	}
@@ -147,6 +149,29 @@ func TestPlaceMovedNeedsNoConfigDirMapping(t *testing.T) {
 	}
 	if err := p.retargetDest("/home/u/.claude-c", "/home/u/.claude-a"); err != nil || p.DestMovedFrom != "" {
 		t.Errorf("moved back: from %q, %v", p.DestMovedFrom, err)
+	}
+}
+
+// The destination, not the driver, knows that two of its config dirs are
+// one directory: a session found in ~/.claude is in ~/.claude-work too
+// when the first is a symlink to the second.
+func TestHoldsComparesRealDirectories(t *testing.T) {
+	known := []session.Profile{
+		{Name: "default", Dir: "/h/.claude", Real: "/h/.claude-work"},
+		{Name: "work", Dir: "/h/.claude-work", Real: "/h/.claude-work"},
+		{Name: "pcb", Dir: "/h/.claude-pcb", Real: "/h/.claude-pcb"},
+	}
+	located := known[:1]
+	if !holds(located, "/h/.claude-work", known) || !holds(located, "/h/.claude/", known) {
+		t.Error("the symlinked name and its target are the same directory")
+	}
+	if holds(located, "/h/.claude-pcb", known) || holds(located, "/h/.claude-unknown", known) {
+		t.Error("another directory is not")
+	}
+	// A host that reports no real paths: names only.
+	old := []session.Profile{{Name: "default", Dir: "/h/.claude"}, {Name: "work", Dir: "/h/.claude-work"}}
+	if !holds(old[:1], "/h/.claude", old) || holds(old[:1], "/h/.claude-work", old) {
+		t.Error("without real paths the directories compare by name")
 	}
 }
 

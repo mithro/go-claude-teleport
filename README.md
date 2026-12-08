@@ -250,16 +250,19 @@ machine and the directory you name is taken at your word, provided it
 exists.)
 
 A directory reachable under two names — `~/.claude` as a symlink to a
-profile directory — is one profile, listed under the first name. Two real
-copies of a directory are two profiles, and a session found in both has to
-be chosen with `--config-dir`.
+profile directory — keeps both names, and a session in it counts once.
+Two real copies of a directory are two profiles, and a session found in
+both has to be chosen with `--config-dir`.
 
 `continue` follows a session that was moved on the destination since the
 job started (for example with `claude-profile migrate --move`): if it is no
 longer in the planned config dir and is in exactly one other, the job is
 re-pointed there instead of installing a second copy. If it is in several,
 the job stops and says where. The moved files are taken as they are: paths
-inside them that name the old config dir are not rewritten again.
+inside them that name the old config dir are not rewritten again. After
+such a move, `abandon --delete-destination-files` leaves the session files
+alone (the record of what the job installed names their old paths); only
+what it installed elsewhere is removed.
 
 `list`, `doctor`, `compare-config` and `status` know about profiles:
 `list` shows the sessions of every config dir with a PROFILE column
