@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/session"
@@ -36,12 +37,25 @@ var (
 // host's, not the session's view of it.
 var profileToolEnv = []string{"HOME", "PATH", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"}
 
+// profileToolOff, when not empty, makes ProfileSource ask nobody: the host
+// is then what it is without claude-profile. It is not read from the
+// environment or a file, so nothing can switch it at run time. It is set
+// when the program is LINKED (-ldflags "-X …/internal/remote.profileToolOff=1"),
+// which is what the tests that build and spawn a claude-teleport do:
+// resolveExe looks in /usr/bin whatever PATH says, so a spawned helper
+// would otherwise start the claude-profile of the machine running the
+// tests.
+var profileToolOff string
+
 // ProfileSource is the session.ProfileSource of the host this process runs
 // on: it finds claude-profile the way Hello does (HostInfo.HasClaudeProfile)
 // and asks it, once, when a list of profiles is first needed. env is the
 // process's environment (internal/cli reads it; this package does not).
 func ProfileSource(home string, env []string) *session.ProfileSource {
 	return session.NewProfileSource(func() session.ProfileListing {
+		if profileToolOff != "" {
+			return session.ProfileListing{}
+		}
 		tool, ok := resolveExe("claude-profile", home)
 		if !ok {
 			return session.ProfileListing{}
@@ -60,7 +74,13 @@ func ProfileSource(home string, env []string) *session.ProfileSource {
 // whose own configuration is broken is too (it refuses every command).
 //
 // The command only reads. It gets no stdin, a minimal environment
-// (profileToolEnv) and the home directory as its working directory.
+// (profileToolEnv) and the home directory as its working directory. It
+// runs in a session and process group of its own, and when its time is up
+// the whole group is killed: a child the tool started does not outlive
+// the question.
+//
+// The list is checked against the disk before it is believed
+// (session.VetProfileList): it decides where session files may be written.
 func ListProfiles(ctx context.Context, tool, home string, env []string) session.ProfileListing {
 	out := session.ProfileListing{Tool: tool}
 	unusable := func(format string, a ...any) session.ProfileListing {
@@ -85,8 +105,14 @@ func ListProfiles(ctx context.Context, tool, home string, env []string) session.
 	var stdout, stderr capped
 	stdout.max, stderr.max = profileListMaxOutput, 4096
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	// A child of the tool that outlives it must not hold this up through
-	// an inherited pipe.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error {
+		// The group, not the process: the tool is its leader (Setsid), and
+		// it has not been waited for yet, so the id cannot be anyone else's.
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	// A child that left the group and outlives the tool must not hold this
+	// up through an inherited pipe.
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
 	var exit *exec.ExitError
@@ -104,8 +130,9 @@ func ListProfiles(ctx context.Context, tool, home string, env []string) session.
 	if err != nil {
 		return unusable("printed %v", err)
 	}
+	profiles, unfit := session.VetProfileList(home, profiles)
 	out.FromTool, out.Profiles = true, profiles
-	out.Warning = session.SkippedWarning(tool, skipped)
+	out.Warning = session.SkippedWarning(tool, append(skipped, unfit...))
 	return out
 }
 

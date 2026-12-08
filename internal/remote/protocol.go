@@ -38,6 +38,12 @@ type HostInfo struct {
 	// host's: the driver picks the destination's from this list, and
 	// matches profiles between hosts by the names in it.
 	Profiles []session.Profile `json:"profiles,omitempty"`
+	// ProfilesWarning says, in one line, why Profiles is the naming
+	// pattern's although claude-profile is installed here (it could not
+	// be asked), or which of its entries were passed over. "" otherwise.
+	// An optional field added without a protocol bump: a peer that does
+	// not know it shows no warning, which is what it did before.
+	ProfilesWarning string `json:"profiles_warning,omitempty"`
 	// HasClaudeProfile says claude-profile is installed here.
 	HasClaudeProfile bool `json:"has_claude_profile,omitempty"`
 	// ClaudeIsProfileLauncher says the `claude` found here (ClaudePath) IS

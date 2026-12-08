@@ -91,20 +91,31 @@ func (l *Local) UseConfigDir(ctx context.Context, dir string) error {
 	} else {
 		l.paths = l.paths.WithConfigDir(dir)
 	}
+	l.named = true
 	return nil
 }
 
-// allPathsLocked is every config dir of this host, the current one first:
-// what discovery finds from where the endpoint is now, plus the one it
-// was created with. l.mu must be held.
+// allPathsLocked is allProfilesLocked as Paths, each directory once.
+// l.mu must be held.
 func (l *Local) allPathsLocked() []session.Paths {
-	all := l.paths.AllPaths()
-	for _, p := range all {
-		if filepath.Clean(p.ConfigDir) == filepath.Clean(l.base.ConfigDir) {
-			return all
+	seen := map[string]bool{}
+	var all []session.Paths
+	for _, pr := range l.allProfilesLocked() {
+		dir := filepath.Clean(pr.Dir)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		switch dir {
+		case filepath.Clean(l.paths.ConfigDir):
+			all = append(all, l.paths)
+		case filepath.Clean(l.base.ConfigDir):
+			all = append(all, l.base)
+		default:
+			all = append(all, l.paths.WithConfigDir(dir))
 		}
 	}
-	return append(all, l.base)
+	return all
 }
 
 func (l *Local) allProfiles() []session.Profile {
@@ -114,16 +125,32 @@ func (l *Local) allProfiles() []session.Profile {
 }
 
 // allProfilesLocked is every profile of this host under every name it has
-// (session.Paths.AllProfiles: one directory can have two), plus the config
-// dir the endpoint was created with. l.mu must be held.
+// (session.Paths.AllProfiles: one directory can have two), with the config
+// dir the endpoint is rooted at first and the one it was created with
+// among them. l.mu must be held.
+//
+// The exception is a $HOME/.claude that the host's claude-profile hides
+// (session.Paths.OwnHidden). An endpoint starts there when its environment
+// names nothing — every remote helper does — and that is not a choice
+// anybody made: it is then neither searched nor reported. Once something
+// has named it (UseConfigDir) it is the endpoint's own like any other.
 func (l *Local) allProfilesLocked() []session.Profile {
 	out := l.paths.AllProfiles()
-	for _, p := range out {
-		if filepath.Clean(p.Dir) == filepath.Clean(l.base.ConfigDir) {
-			return out
+	has := func(dir string) bool {
+		for _, p := range out {
+			if filepath.Clean(p.Dir) == filepath.Clean(dir) {
+				return true
+			}
 		}
+		return false
 	}
-	return append(out, l.base.Profile())
+	if l.named && !has(l.paths.ConfigDir) {
+		out = append([]session.Profile{l.paths.Profile()}, out...)
+	}
+	if !has(l.base.ConfigDir) && !l.base.OwnHidden() {
+		out = append(out, l.base.Profile())
+	}
+	return out
 }
 
 // LocateSession lists the config dirs on this host holding a transcript
