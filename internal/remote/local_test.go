@@ -462,7 +462,7 @@ func TestLocalNilPayloadsAreUsageErrors(t *testing.T) {
 		{"manifest-diff", func() error { _, err := l.ManifestDiff(ctx, nil, jobID); return err }},
 		{"install", func() error { _, err := l.Install(ctx, nil, jobID); return err }},
 		{"git-attach", func() error { return l.GitAttach(ctx, nil, jobID) }},
-		{"delete-installed", func() error { _, err := l.DeleteInstalled(ctx, nil, []int{0}); return err }},
+		{"delete-installed", func() error { _, err := l.DeleteInstalled(ctx, nil, []int{0}, nil); return err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.call()

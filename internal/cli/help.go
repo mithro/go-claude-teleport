@@ -20,7 +20,8 @@ Usage:
   claude-teleport list [--host <host>]      sessions here, or on <host> (running/suspended/idle)
   claude-teleport compare-config <host> [--session <session>]
   claude-teleport doctor [<host>]           local (and remote) prerequisites
-  claude-teleport placeholder --resume <sid> [--saved-output F] [--now] [--teleported-to H]
+  claude-teleport placeholder --resume <sid> [--config-dir DIR [--export-config-dir]]
+                              [--saved-output F] [--now] [--teleported-to H]
   claude-teleport version
 
 --teleport-to/--teleport-from are the canonical spellings; --to/--from are
@@ -37,8 +38,11 @@ Session selector (<session>), in order of resolution:
   4. <tmux-session> <window> (window by index or name): the pane's running
      Claude or its placeholder identifies the session
 With --from, selection runs on the remote (the source) with the same rules.
-Every Claude config dir on the source is searched: ~/.claude and each
-profile. --config-dir DIR restricts the search to one.
+Every profile on the source is searched. A config dir can also be named,
+which is the way to one that is not searched by itself (a ~/.claude that
+claude-profile hides): with --to, --config-dir DIR (only it is searched);
+with --from, --source-config-dir DIR (--config-dir is then this machine's,
+where the session goes).
 
 Profiles (claude-profile, or any CLAUDE_CONFIG_DIR): the destination config
 dir is --dest-profile/--dest-config-dir if given, else where the session
@@ -50,6 +54,7 @@ and one it hides is not searched or offered; without it, or when it cannot
 be asked (a warning says so, and doctor), profiles are ~/.claude and
 ~/.claude-NAME. Where claude on the destination is claude-profile, only a
 profile it lists and does not reserve for Claude Desktop can be chosen.
+compare-config compares against the same choice and names it.
 
 Options:
   --via HOST              jump host(s), repeatable, outermost first; composes with ProxyJump

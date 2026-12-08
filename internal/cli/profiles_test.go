@@ -122,18 +122,60 @@ func TestPlaceholderEnv(t *testing.T) {
 	work := session.NewPaths("/home/a", "/home/a/.claude-work", "", true)
 	def := session.NewPaths("/home/a", "/home/a/.claude", "", true)
 
-	if got := placeholderEnv(env, work, false); strings.Join(got, " ") != strings.Join(env, " ") {
+	if got := placeholderEnv(env, work, false, false); strings.Join(got, " ") != strings.Join(env, " ") {
 		t.Errorf("without --config-dir the pane's environment is passed through: %v", got)
 	}
-	got := strings.Join(placeholderEnv(env, work, true), " ")
+	got := strings.Join(placeholderEnv(env, work, true, false), " ")
 	if got != "HOME=/home/a PATH=/bin CLAUDE_CONFIG_DIR=/home/a/.claude-work" {
 		t.Errorf("profile: %s", got)
 	}
 	// ~/.claude: the variable must be ABSENT, or Claude Code looks for its
 	// global config inside the directory.
-	got = strings.Join(placeholderEnv(env, def, true), " ")
+	got = strings.Join(placeholderEnv(env, def, true, false), " ")
 	if got != "HOME=/home/a PATH=/bin" {
 		t.Errorf("default: %s", got)
+	}
+	// ... unless the host's own environment names ~/.claude explicitly and
+	// so keeps its global config inside it (--export-config-dir).
+	got = strings.Join(placeholderEnv(env, def, true, true), " ")
+	if got != "HOME=/home/a PATH=/bin CLAUDE_CONFIG_DIR=/home/a/.claude" {
+		t.Errorf("default, exported: %s", got)
+	}
+	// The pane's own shell already names ~/.claude (a host that exports it
+	// in an rc file only): that host keeps its global config inside the
+	// directory, so the environment is left exactly as it is.
+	for _, own := range []string{"/home/a/.claude", "/home/a/.claude/", "/home/a/x/../.claude"} {
+		rc := []string{"HOME=/home/a", "CLAUDE_CONFIG_DIR=" + own, "PATH=/bin"}
+		if got := placeholderEnv(rc, def, true, false); strings.Join(got, " ") != strings.Join(rc, " ") {
+			t.Errorf("pane exports %s: %v", own, got)
+		}
+		// A profile replaces it all the same.
+		if got := strings.Join(placeholderEnv(rc, work, true, false), " "); got != "HOME=/home/a PATH=/bin CLAUDE_CONFIG_DIR=/home/a/.claude-work" {
+			t.Errorf("pane exports %s, session in a profile: %s", own, got)
+		}
+	}
+	// The pane names ~/.claude through a symlink: the same directory.
+	real := t.TempDir()
+	rhome := filepath.Join(real, "home")
+	if err := os.MkdirAll(filepath.Join(rhome, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(rhome, ".claude"), filepath.Join(rhome, "cfg")); err != nil {
+		t.Fatal(err)
+	}
+	rdef := session.NewPaths(rhome, "", "", false)
+	linked := []string{"HOME=" + rhome, "CLAUDE_CONFIG_DIR=" + filepath.Join(rhome, "cfg")}
+	if got := placeholderEnv(linked, rdef, true, false); strings.Join(got, " ") != strings.Join(linked, " ") {
+		t.Errorf("pane names ~/.claude through a symlink: %v", got)
+	}
+	elsewhere := []string{"HOME=" + rhome, "CLAUDE_CONFIG_DIR=" + real}
+	if got := strings.Join(placeholderEnv(elsewhere, rdef, true, false), " "); got != "HOME="+rhome {
+		t.Errorf("pane names another existing directory: %s", got)
+	}
+	// An empty value is no value (Claude Code treats it as unset).
+	got = strings.Join(placeholderEnv([]string{"HOME=/home/a", "CLAUDE_CONFIG_DIR="}, def, true, false), " ")
+	if got != "HOME=/home/a" {
+		t.Errorf("empty: %s", got)
 	}
 }
 
@@ -189,7 +231,7 @@ func TestPlaceholderConfigDirReachesClaude(t *testing.T) {
 // holding the session (procx, `list`, and claude-profile's own pattern all
 // key on `claude-teleport placeholder ... --resume <uuid>`).
 func TestPlaceholderArgvWithConfigDirIsStillRecognised(t *testing.T) {
-	argv := orchestrate.PlaceholderArgv(session.ID(phSID), "/cap.txt", true, "", "", "/home/a/.claude-work")
+	argv := orchestrate.PlaceholderArgv(session.ID(phSID), "/cap.txt", true, "", "", orchestrate.PaneConfig{Dir: "/home/a/.claude-work"})
 	want := "claude-teleport placeholder --resume " + phSID + " --config-dir /home/a/.claude-work --saved-output /cap.txt --now"
 	if strings.Join(argv, " ") != want {
 		t.Errorf("argv = %q", strings.Join(argv, " "))
@@ -198,11 +240,112 @@ func TestPlaceholderArgvWithConfigDirIsStillRecognised(t *testing.T) {
 		t.Errorf("not recognised: %q %v %v", sid, placeholder, ok)
 	}
 	// claude-resume has no way to be told a config dir.
-	if got := orchestrate.SuspendArgv(session.ID(phSID), "", true, "/home/a/.claude-work"); got[0] != "claude-teleport" {
+	if got := orchestrate.SuspendArgv(session.ID(phSID), "", true, orchestrate.PaneConfig{Dir: "/home/a/.claude-work"}); got[0] != "claude-teleport" {
 		t.Errorf("a session outside ~/.claude must be suspended with our placeholder: %v", got)
 	}
-	if got := orchestrate.SuspendArgv(session.ID(phSID), "", true, ""); got[0] != "claude-resume" {
-		t.Errorf("~/.claude keeps claude-resume: %v", got)
+	// ~/.claude keeps claude-resume, started so that the pane's own
+	// CLAUDE_CONFIG_DIR cannot send it elsewhere.
+	def := orchestrate.PaneConfig{Dir: "/home/a/.claude", Default: true}
+	got := strings.Join(orchestrate.SuspendArgv(session.ID(phSID), "/cap.txt", true, def), " ")
+	if got != "env -u CLAUDE_CONFIG_DIR claude-resume "+phSID+" --saved-output /cap.txt" {
+		t.Errorf("~/.claude: %s", got)
+	}
+	def.FromEnv = true
+	argv = orchestrate.SuspendArgv(session.ID(phSID), "", true, def)
+	if strings.Join(argv, " ") != "env CLAUDE_CONFIG_DIR=/home/a/.claude claude-resume "+phSID {
+		t.Errorf("~/.claude named by the host's environment: %v", argv)
+	}
+	// While env(1) has not exec'd yet the pane still reads as suspended.
+	if sid, placeholder, ok := session.ArgvSessionID(argv); !ok || !placeholder || sid != phSID {
+		t.Errorf("not recognised: %q %v %v", sid, placeholder, ok)
+	}
+	// A plan that does not say where the session is: as it always was.
+	if got := orchestrate.SuspendArgv(session.ID(phSID), "", true, orchestrate.PaneConfig{}); got[0] != "claude-resume" {
+		t.Errorf("unknown config dir: %v", got)
+	}
+}
+
+// The placeholder is told the config dir for ~/.claude as well: a pane
+// that exports CLAUDE_CONFIG_DIR for some other directory must not decide
+// where the resumed Claude looks.
+func TestPlaceholderArgvNamesTheDefaultConfigDirToo(t *testing.T) {
+	def := orchestrate.PaneConfig{Dir: "/home/a/.claude", Default: true}
+	argv := orchestrate.PlaceholderArgv(session.ID(phSID), "", true, "", "", def)
+	if got := strings.Join(argv, " "); got != "claude-teleport placeholder --resume "+phSID+" --config-dir /home/a/.claude --now" {
+		t.Errorf("argv = %q", got)
+	}
+	def.FromEnv = true
+	argv = orchestrate.PlaceholderArgv(session.ID(phSID), "", false, "h.example", "", def)
+	if got := strings.Join(argv, " "); got != "claude-teleport placeholder --resume "+phSID+" --config-dir /home/a/.claude --export-config-dir --teleported-to h.example" {
+		t.Errorf("argv = %q", got)
+	}
+	if sid, placeholder, ok := session.ArgvSessionID(argv); !ok || !placeholder || sid != phSID {
+		t.Errorf("not recognised: %q %v %v", sid, placeholder, ok)
+	}
+	// --export-config-dir is only ever about ~/.claude.
+	work := orchestrate.PaneConfig{Dir: "/home/a/.claude-work", FromEnv: true}
+	if got := strings.Join(orchestrate.PlaceholderArgv(session.ID(phSID), "", false, "", "", work), " "); strings.Contains(got, "--export-config-dir") {
+		t.Errorf("profile: %q", got)
+	}
+}
+
+// What the claude started by the placeholder gets for CLAUDE_CONFIG_DIR
+// when the pane's own shell exports another directory, per --config-dir.
+func TestPlaceholderDecidesClaudesConfigDir(t *testing.T) {
+	home := t.TempDir()
+	def := filepath.Join(home, ".claude")
+	work := profileDir(t, home, "work")
+	cwd := filepath.Join(home, "w")
+	os.MkdirAll(cwd, 0o700)
+	writeProfileTranscript(t, def, cwd, phSID, "2026-01-02T00:00:00Z")
+
+	oldExec, oldLook, oldChdir, oldIn, oldOut := execveFn, lookPathFn, chdirFn, stdinTTYFn, stdoutTTYFn
+	t.Cleanup(func() {
+		execveFn, lookPathFn, chdirFn, stdinTTYFn, stdoutTTYFn = oldExec, oldLook, oldChdir, oldIn, oldOut
+	})
+	var gotEnv []string
+	var gotDir string
+	execveFn = func(path string, argv []string, env []string) error { gotEnv = env; return nil }
+	lookPathFn = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
+	chdirFn = func(dir string) error { gotDir = dir; return nil }
+	stdinTTYFn = func() bool { return false }
+	stdoutTTYFn = func() bool { return false }
+	// The pane's shell exports the work profile; the session is in ~/.claude.
+	t.Setenv("CLAUDE_CONFIG_DIR", work)
+	paneEnv := []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + work}
+	configDirs := func() []string {
+		var out []string
+		for _, kv := range gotEnv {
+			if strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+				out = append(out, kv)
+			}
+		}
+		return out
+	}
+
+	code, _, stderr := run(t, paneEnv, "placeholder", "--resume", phSID, "--config-dir", def, "--now")
+	if code != ExitOK || gotDir != cwd {
+		t.Fatalf("exit %d, chdir %q: %s", code, gotDir, stderr)
+	}
+	if got := configDirs(); len(got) != 0 {
+		t.Errorf("--config-dir ~/.claude: claude must see no CLAUDE_CONFIG_DIR, got %v", got)
+	}
+	code, _, stderr = run(t, paneEnv, "placeholder", "--resume", phSID, "--config-dir", def, "--export-config-dir", "--now")
+	if got := configDirs(); code != ExitOK || len(got) != 1 || got[0] != "CLAUDE_CONFIG_DIR="+def {
+		t.Errorf("--export-config-dir: exit %d, claude got %v: %s", code, got, stderr)
+	}
+	// The other environment: the pane's shell exports ~/.claude itself, as
+	// an rc file does. No --export-config-dir was typed (the helper never
+	// saw the variable), and the variable must reach claude untouched.
+	t.Setenv("CLAUDE_CONFIG_DIR", def+"/")
+	code, _, stderr = run(t, paneEnv, "placeholder", "--resume", phSID, "--config-dir", def, "--now")
+	if got := configDirs(); code != ExitOK || len(got) != 1 || got[0] != "CLAUDE_CONFIG_DIR="+def+"/" {
+		t.Errorf("pane exports ~/.claude: exit %d, claude got %v: %s", code, got, stderr)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", work)
+	code, _, stderr = run(t, paneEnv, "placeholder", "--resume", phSID, "--export-config-dir", "--now")
+	if code != ExitUsage || !strings.Contains(stderr, "needs --config-dir") {
+		t.Errorf("--export-config-dir alone: exit %d %s", code, stderr)
 	}
 }
 
@@ -214,6 +357,17 @@ func TestStartFailureHintPointsAtThePaneExcerpt(t *testing.T) {
 	startFailureHint(&buf, fixtureSID, stepErr)
 	got := buf.String()
 	if strings.Contains(got, "log in there (") || !strings.Contains(got, "last lines are shown above") || !strings.Contains(got, "claude-teleport continue "+fixtureSID) {
+		t.Errorf("hint:\n%s", got)
+	}
+}
+
+// An older claude-teleport in the destination pane: the hint says so and
+// does not mention a login.
+func TestStartFailureHintForARejectedPlaceholder(t *testing.T) {
+	var buf bytes.Buffer
+	startFailureHint(&buf, fixtureSID, "conflict: the claude-teleport found on PATH in pane work:@1.%7 on dest "+remote.PlaceholderRejectedMarker+` ("unknown flag: --export-config-dir")`)
+	got := buf.String()
+	if strings.Contains(got, "/login") || !strings.Contains(got, "older than this one") || !strings.Contains(got, "claude-teleport continue "+fixtureSID) {
 		t.Errorf("hint:\n%s", got)
 	}
 }

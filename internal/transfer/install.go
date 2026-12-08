@@ -517,14 +517,22 @@ func grantTrust(m *Manifest, p session.Paths, extra InstallExtras, rep *InstallR
 // (modeUninstall: the Root rules apply here too — the job's own roots are
 // recorded in roots.json by then — while nothing is ever claimed).
 func Uninstall(m *Manifest, p session.Paths) ([]string, error) {
-	return uninstall(m, p, nil)
+	return uninstall(m, p, nil, nil)
 }
 
 // uninstall is Uninstall with the caller's own exclusions: protected holds
 // destination paths the caller deliberately left out of m (UninstallIDs'
 // unnamed ids), which must not be swept up as "a directory this job
 // created that is now empty" either.
-func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]string, error) {
+//
+// moved, when not nil, says the session's files were moved to another
+// config dir after this job installed them (see Moved): a session entry
+// with no record of its own is then matched against the record of the
+// path it was installed at.
+func uninstall(m *Manifest, p session.Paths, protected map[string]bool, moved *Moved) ([]string, error) {
+	if err := moved.check(p); err != nil {
+		return nil, err
+	}
 	v, err := newValidator(m, p, modeUninstall)
 	if err != nil {
 		return nil, err
@@ -540,9 +548,30 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]strin
 	}
 	var removed []string
 	var errs []error
+	// spent collects the records that licensed a removal. Each is dropped
+	// from installed.json afterwards: a record says "this job wrote that
+	// file", and once the file is gone it must not go on to license the
+	// removal of whatever turns up later with the same bytes — at that
+	// path, or, through a claimed move, at another.
+	var spent []string
 	for _, e := range m.Entries {
 		dst := filepath.Clean(e.Dst)
 		rec, ours := installed[dst]
+		recAt := dst
+		if !ours {
+			// Not placed here by this job — unless here is where the
+			// session's files were moved to, and the job placed this very
+			// entry at the corresponding path before the move
+			// (Moved.installedAt, which decides whether that can be
+			// believed). The record found that way is held to exactly the
+			// same test below: the content at dst must still be what the
+			// job wrote.
+			if from, ok := moved.installedAt(e, dst, session.ID(m.SessionID)); ok {
+				if r, found := installed[from]; found && r.Category == session.CatSession {
+					rec, ours, recAt = r, true, from
+				}
+			}
+		}
 		if !ours {
 			continue // this job never placed anything here
 		}
@@ -569,6 +598,7 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]strin
 				continue
 			}
 			removed = append(removed, e.Dst)
+			spent = append(spent, recAt)
 		default:
 			if rec.Kind != kindFile || rec.SHA256 == "" {
 				continue
@@ -589,7 +619,12 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]strin
 				continue
 			}
 			removed = append(removed, e.Dst)
+			spent = append(spent, recAt)
 		}
+	}
+
+	if err := dropInstalled(p.DataDir, m.JobID, spent); err != nil {
+		errs = append(errs, err)
 	}
 
 	for _, dir := range createdDirsDeepestFirst(m, installed, protected) {
@@ -626,6 +661,125 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]strin
 // json records THIS job as having created (R-P3-B1f N3). ids still narrows
 // the set, as the caller intends.
 func UninstallIDs(m *Manifest, p session.Paths, ids []int) ([]string, error) {
+	return UninstallIDsMoved(m, p, ids, nil)
+}
+
+// Moved says that the session files of a job were moved, on the
+// destination, from the config dir the job installed them into (From) to
+// another (To) — by hand, with `claude-profile migrate --move` — and that
+// the job followed them there (orchestrate's adoptMovedSession, which
+// records both in the plan). The manifest then names the files where they
+// are now, while jobs/<id>/installed.json, the only licence to delete
+// anything, still names where they were written.
+//
+// It is a CLAIM, made by the driver, and the destination does not take it
+// on trust: nothing here may let one installed record license the removal
+// of some other file. A session entry under To with no record of its own
+// is matched against the record at the same relative path under From only
+// when all of this holds:
+//
+//   - To is the config dir the uninstall runs in;
+//   - the path is one a move of the manifest's session takes along
+//     (movedWithSession: the transcript, the <id>/ sidecars and its
+//     agent todo files — nothing a profile shares between sessions);
+//   - nothing exists at the path under From any more. A file that is
+//     still where the job wrote it was not moved, and whatever sits at
+//     the same place under To is then somebody else's;
+//   - the record under From exists, is a session record, is of the same
+//     kind, and the content now at the entry's path is still what was
+//     written (the recorded SHA-256, or symlink target).
+//
+// A record is dropped once it has licensed a removal. Directories are
+// never matched this way: the ones at the new location were made by
+// whoever moved the files.
+type Moved struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// check refuses a Moved that cannot be what adoptMovedSession recorded.
+func (mv *Moved) check(p session.Paths) error {
+	if mv == nil {
+		return nil
+	}
+	for _, d := range []string{mv.From, mv.To} {
+		if !filepath.IsAbs(d) || filepath.Clean(d) != d {
+			return Refuse("", "moved config dir %q is not a clean absolute path", d)
+		}
+	}
+	if mv.From == mv.To {
+		return Refuse("", "moved config dir: from and to are both %s", mv.To)
+	}
+	if mv.To != filepath.Clean(p.ConfigDir) {
+		return Refuse("", "moved config dir: the session was followed to %s, but this uninstall runs in %s", mv.To, p.ConfigDir)
+	}
+	return nil
+}
+
+// movedWithSession reports whether rel, a path relative to a config dir,
+// is one a move of session id between profiles takes along AND a teleport
+// installs: the intersection of claude-profile's migrate
+// (go-claude-profile internal/migrate.New) and session.InventoryFiles.
+//
+//	projects/<project>/<id>.jsonl       the transcript
+//	projects/<project>/<id>/**          its sidecar directory
+//	file-history/<id>/**  tasks/<id>/**  session-env/<id>/**
+//	todos/<id>-agent-*.json
+//
+// Nothing wider. A teleport also installs todos/<id>*.json that are not
+// "-agent-" files and the project's memory/, which migrate leaves where
+// they are; migrate also moves uploads/<id>, debug/<id>.txt,
+// security_warnings_state_<id>.json and old-style
+// projects/<project>/agent-*.jsonl, which a teleport never installs, so
+// no record can exist for them.
+//
+// This is deliberately not ffAllowed, which answers another question
+// (may this entry be fast-forwarded) by looking for the id anywhere in
+// the path.
+func movedWithSession(rel string, id session.ID) bool {
+	sid := string(id)
+	if sid == "" {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	switch parts[0] {
+	case "projects":
+		if len(parts) == 3 && parts[2] == sid+".jsonl" {
+			return true
+		}
+		return len(parts) >= 3 && parts[2] == sid
+	case "file-history", "tasks", "session-env":
+		return len(parts) >= 2 && parts[1] == sid
+	case "todos":
+		return len(parts) == 2 && strings.HasPrefix(parts[1], sid+"-agent-") && strings.HasSuffix(parts[1], ".json")
+	}
+	return false
+}
+
+// installedAt is where e was installed before the move, when e can be a
+// moved file of session id at all: a session entry under To, on a path
+// that carries the session id, with nothing left at the same path under
+// From. Any doubt (an Lstat that fails for another reason than "not
+// there") is a no.
+func (mv *Moved) installedAt(e Entry, dst string, id session.ID) (string, bool) {
+	if mv == nil || e.Category != session.CatSession || !underDir(dst, mv.To) || dst == mv.To {
+		return "", false
+	}
+	rel, err := filepath.Rel(mv.To, dst)
+	if err != nil || !movedWithSession(rel, id) {
+		return "", false
+	}
+	from := filepath.Join(mv.From, rel)
+	if _, err := os.Lstat(from); !errors.Is(err, os.ErrNotExist) {
+		return "", false
+	}
+	return from, true
+}
+
+// UninstallIDsMoved is UninstallIDs for a job whose session files were
+// moved to another config dir after it installed them (moved; nil means
+// they were not, and this is UninstallIDs).
+func UninstallIDsMoved(m *Manifest, p session.Paths, ids []int, moved *Moved) ([]string, error) {
 	want := make(map[int]bool, len(ids))
 	for _, id := range ids {
 		want[id] = true
@@ -642,7 +796,7 @@ func UninstallIDs(m *Manifest, p session.Paths, ids []int) ([]string, error) {
 			protected[filepath.Clean(e.Dst)] = true
 		}
 	}
-	return uninstall(sub, p, protected)
+	return uninstall(sub, p, protected, moved)
 }
 
 func dirEmpty(dir string) (bool, error) {

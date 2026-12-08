@@ -565,6 +565,10 @@ func startFailureHint(w io.Writer, jobID, stepErr string) {
 		nextHint(w, jobID)
 		return
 	}
+	if strings.Contains(stepErr, remote.PlaceholderRejectedMarker) {
+		fmt.Fprintln(w, "the destination Claude was never started — the claude-teleport installed on the destination is older than this one; install the same version there, then run: claude-teleport continue", jobID)
+		return
+	}
 	if strings.Contains(stepErr, remote.PaneTailMarker) {
 		fmt.Fprintln(w, "the destination Claude did not resume — the destination pane's last lines are shown above; fix what they report (if it is not logged in there: `claude` then /login), then run: claude-teleport continue", jobID)
 		return
