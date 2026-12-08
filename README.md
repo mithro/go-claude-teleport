@@ -602,6 +602,20 @@ tags: a plain `go test ./...` never starts a tmux server, a container or a
 real Claude. CI runs `tmuxlive` over the same `./internal/...` as above on
 every push, and the tagged docker suites on their own schedule.
 
+The `tmuxlive` tests need `tmux` on `PATH` (they skip without it) and never
+touch your own tmux server: each starts a private one with `-f /dev/null`
+on a socket of its own, and kills it when the test ends. A unix socket's
+path is limited to about 107 bytes, so when the test's temp directory is too
+long for one (a long `$TMPDIR`), the socket goes in a private directory
+under `$XDG_RUNTIME_DIR`, `/run/user/<uid>`, `/tmp` or `/var/tmp` instead,
+which is removed with it (`internal/testsock`). No `TMPDIR` override is
+needed. To check for timing-dependent failures, repeat just those tests:
+
+```sh
+go test -race -count=20 -tags tmuxlive ./internal/tmuxx/ ./internal/remote/ ./internal/orchestrate/ \
+  -run 'TestLive|TestClient(RoundTrip|ContextTimeout)$|TestFreezerRestores|TestThaw(Fg|OwnerDied)$|TestStartTestServer'
+```
+
 The tmux control-mode client is copied from
 [go-tmux-saver](https://github.com/mithro/go-tmux-saver) (same author).
 Licence: Apache-2.0.
