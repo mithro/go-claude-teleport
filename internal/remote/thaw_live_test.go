@@ -114,10 +114,6 @@ func fakeClaude(logPath string) {
 // syntax error and the thawed job stays stopped in the background with the
 // shell owning the tty. Thaw must therefore hand the terminal over BEFORE
 // anything continues the job (ruling R-P3-PROOF-5 item 1).
-//
-// The name is deliberately short: StartTestServer builds the socket path
-// from the temp dir AND the test name, and a unix socket path over ~108
-// bytes cannot be bound.
 func TestThawFg(t *testing.T) {
 	p := startFrozenJob(t)
 	l := NewLocal(testPaths(t), p.self, LocalOptions{
