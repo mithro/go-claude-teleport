@@ -154,7 +154,11 @@ func helpPointer() string { return " (see 'claude-teleport --help')" }
 // of profiles is needed at all.
 func (a *app) profileSource(home string) *session.ProfileSource {
 	if a.profiles == nil {
-		a.profiles = profileSourceFn(home, a.envSlice())
+		// The first command that needs the list says, on stderr, when it
+		// is not the one claude-profile would have given: list and
+		// inspect as much as a teleport. a.logf is read when the warning
+		// is made, not now: a command may replace it.
+		a.profiles = profileSourceFn(home, a.envSlice()).WarnTo(func(w string) { a.logf("warning: %s", w) })
 	}
 	return a.profiles
 }

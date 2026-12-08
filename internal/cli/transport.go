@@ -44,9 +44,20 @@ func envPaths(env []string) (session.Paths, error) {
 	cfg := envValue(env, "CLAUDE_CONFIG_DIR")
 	p := session.NewPaths(home, cfg, envValue(env, "XDG_DATA_HOME"), cfg != "")
 	// Which directories are profiles on this host is its claude-profile's
-	// to say; it is asked when (and if) the list is first needed.
+	// to say; it is asked when (and if) the list is first needed. Where a
+	// list that could not be had is reported is the caller's to say
+	// (warnProfilesTo).
 	p.Profiles = profileSourceFn(home, env)
 	return p, nil
+}
+
+// warnProfilesTo makes p's profile source report, once, on w, that this
+// host's claude-profile could not be asked. For the remote helper w is its
+// stderr, every line of which the driver logs as "remote HOST: …"
+// (remote.NewClient): that is how the other machine's warning reaches the
+// person running the teleport.
+func warnProfilesTo(p session.Paths, w io.Writer) {
+	p.Profiles.WarnTo(func(warning string) { fmt.Fprintf(w, "warning: %s\n", warning) })
 }
 
 // cmdEnv is how Plan 01's Main hands the env slice and stdio to commands:
@@ -283,6 +294,7 @@ func AddTransportCommands(root *cobra.Command) {
 			if err != nil {
 				return fail(ExitUsage, "%v", err)
 			}
+			warnProfilesTo(p, e.stderr)
 			opts, closeProbe := serverLocalOptions(cmd.Context(), e.env, stderrLogf(e.stderr))
 			defer closeProbe()
 			local := remote.NewLocal(p, selfExe(), opts)
@@ -301,6 +313,7 @@ func AddTransportCommands(root *cobra.Command) {
 			if err != nil {
 				return fail(ExitUsage, "%v", err)
 			}
+			warnProfilesTo(p, e.stderr)
 			opts, closeProbe := serverLocalOptions(cmd.Context(), e.env, stderrLogf(e.stderr))
 			defer closeProbe()
 			local := remote.NewLocal(p, selfExe(), opts)
