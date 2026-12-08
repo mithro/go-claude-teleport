@@ -166,7 +166,14 @@ func (l *Local) RemoveJob(ctx context.Context, jobID string) error {
 // goes: the licence to delete anything at all comes from this host's own
 // jobs/<id>/installed.json, written by the Install that placed it, and the
 // content must still match what was placed (ruling R-P3-B1f N3).
-func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int) ([]string, error) {
+//
+// moved is set when the job followed its session files to another config
+// dir on this host (transfer.Moved): m then names them where they are now,
+// and this endpoint is rooted there. They are removed there when they are
+// still, byte for byte, what the job installed at the old path. Whatever
+// of them is still at the old path — a move that left files behind — is
+// removed too, by the ordinary rule: that is where the job wrote them.
+func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int, moved *transfer.Moved) ([]string, error) {
 	// The job id here names no directory (deletion is bounded by the
 	// manifest's own entries), but a manifest that carries one at all
 	// must carry a legitimate one: a wire payload whose job id is a
@@ -179,7 +186,38 @@ func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids [
 			return nil, err
 		}
 	}
-	return transfer.UninstallIDs(m, l.paths, ids)
+	deleted, err := transfer.UninstallIDsMoved(m, l.paths, ids, moved)
+	if moved == nil || err != nil {
+		return deleted, err
+	}
+	// The old location: only when it is still one of this host's config
+	// dirs. The manifest is put back the way the job installed it, and the
+	// plain uninstall runs there.
+	l.mu.Lock()
+	var old *session.Paths
+	for _, p := range l.allPathsLocked() {
+		if filepath.Clean(p.ConfigDir) == moved.From {
+			q := p
+			old = &q
+		}
+	}
+	l.mu.Unlock()
+	if old == nil {
+		return deleted, nil
+	}
+	if fi, serr := os.Stat(old.ConfigDir); serr != nil || !fi.IsDir() {
+		return deleted, nil
+	}
+	back := *m
+	back.Entries = append([]transfer.Entry(nil), m.Entries...)
+	swap := session.NewPathMap(session.Mapping{From: moved.To, To: moved.From})
+	for i := range back.Entries {
+		if back.Entries[i].Category == session.CatSession {
+			back.Entries[i].Dst = swap.ApplyPath(back.Entries[i].Dst)
+		}
+	}
+	more, err := transfer.UninstallIDs(&back, *old, ids)
+	return append(deleted, more...), err
 }
 
 // ListSessions scans the projects tree and the registry (spec §5 `list`).

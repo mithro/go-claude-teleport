@@ -359,6 +359,23 @@ func (p *Plan) placeMoved(m *transfer.Manifest) {
 	moveSessionEntries(m, session.NewPathMap(session.Mapping{From: p.DestMovedFrom, To: p.Options.DestConfigDir}))
 }
 
+// MovedDest reports the move a job followed on the destination, for the
+// one thing that still needs both ends of it: deleting what the job
+// installed (abandon --delete-destination-files), whose record on the
+// destination names the files where they were written. nil when the
+// session is where the job first put it.
+//
+// From is the directory the job FIRST installed into. A session moved
+// twice (A to B, then B to C) is reported as A to C; anything installed
+// while it sat in B is recorded under B and is not matched.
+func (p *Plan) MovedDest() *transfer.Moved {
+	from, to := p.DestMovedFrom, p.Options.DestConfigDir
+	if from == "" || to == "" || sameDir(from, to) {
+		return nil
+	}
+	return &transfer.Moved{From: filepath.Clean(from), To: filepath.Clean(to)}
+}
+
 // moveSessionEntries applies swap to the destination of everything but
 // repository content. A move between profiles takes the session's files;
 // a repository that happens to sit inside the old config dir (someone

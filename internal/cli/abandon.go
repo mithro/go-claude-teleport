@@ -101,7 +101,9 @@ func newAbandonCmd(a *app) *cobra.Command {
 			if err := orchestrate.Bind(ctx, srcOnly, src, dst); err != nil {
 				return fail(ExitFailed, "%v", err)
 			}
+			dstBound := true
 			if err := orchestrate.Bind(ctx, dstOnly, src, dst); err != nil {
+				dstBound = false
 				fmt.Fprintf(a.stderr, "warning: %v\nwarning: carrying on without it: session files this job installed under %s cannot be checked or removed\n", err, p.Options.DestConfigDir)
 			}
 
@@ -125,7 +127,7 @@ func newAbandonCmd(a *app) *cobra.Command {
 
 			var stepErr error
 			if deleteFiles {
-				stepErr = deleteInstalledFiles(ctx, a, p, dst)
+				stepErr = deleteInstalledFiles(ctx, a, p, dst, dstBound)
 			}
 
 			// R-P3-23l: src.Record/dst.Record append a history row each —
@@ -201,12 +203,29 @@ func otherEndWord(direction string) string {
 // this job install" once the job has run past transfer). DeleteInstalled
 // (transfer.UninstallIDs) re-verifies each entry's hash before removing
 // anything, so a file that changed since install is left alone regardless.
-func deleteInstalledFiles(ctx context.Context, a *app, p *orchestrate.Plan, dst remote.Endpoint) error {
+//
+// A job that followed its session to another config dir on the destination
+// (`continue` after `claude-profile migrate --move`; Plan.DestMovedFrom)
+// has a manifest naming the session files where they are NOW, while the
+// destination's record of what the job installed names where they were
+// written. The move is passed along (Plan.MovedDest) so the destination
+// can match the two: the files are removed from the adopted config dir
+// when they are still exactly what this job installed, and never from
+// anywhere else. dstBound says the destination endpoint really is rooted
+// at the job's config dir; when it could not be (the profile is gone),
+// nothing is said about a move and the session files are left alone.
+func deleteInstalledFiles(ctx context.Context, a *app, p *orchestrate.Plan, dst remote.Endpoint, dstBound bool) error {
 	m, err := transfer.Load(p.ManifestPath)
 	if err != nil {
 		return fmt.Errorf("manifest: %w", err)
 	}
-	deleted, err := dst.DeleteInstalled(ctx, m, p.InstalledIDs)
+	var moved *transfer.Moved
+	if dstBound {
+		if moved = p.MovedDest(); moved != nil {
+			fmt.Fprintf(a.stdout, "the session was moved from %s to %s on %s after this job installed it; removing what the job installed from where it is now\n", moved.From, moved.To, p.DestInfo.Hostname)
+		}
+	}
+	deleted, err := dst.DeleteInstalled(ctx, m, p.InstalledIDs, moved)
 	for _, d := range deleted {
 		fmt.Fprintf(a.stdout, "deleted %s\n", d)
 	}
