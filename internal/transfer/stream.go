@@ -166,11 +166,18 @@ func Receive(ctx context.Context, m *Manifest, r io.Reader, stagingDir string, p
 				return fmt.Errorf("receive entry %d: %w", e.ID, err)
 			}
 		case tar.TypeReg:
+			// An entry that is already staged is not written again — but
+			// only if it IS this entry: a staged copy of an earlier version
+			// of the source's file can have the same size (the file was
+			// changed between two attempts), and keeping it would leave the
+			// newer one unsendable.
 			if st, serr := os.Stat(base); serr == nil && st.Size() == e.Size {
-				if _, err := io.Copy(io.Discard, tr); err != nil {
-					return fmt.Errorf("receive entry %d: drain: %w", e.ID, err)
+				if sum, _, herr := HashFile(base); herr == nil && sum == e.SHA256 {
+					if _, err := io.Copy(io.Discard, tr); err != nil {
+						return fmt.Errorf("receive entry %d: drain: %w", e.ID, err)
+					}
+					break
 				}
-				break
 			}
 			if err := receiveFile(tr, base, e, hdr.Size); err != nil {
 				return err

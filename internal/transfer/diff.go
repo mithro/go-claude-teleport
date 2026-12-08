@@ -264,7 +264,7 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 			if !e.FFAllowed {
 				out[e.ID] = PresentDifferent
 				if updatable(e) {
-					out[e.ID] = updateStatus(&placed, p.DataDir, m.JobID, stagingDir, e, sum, staged)
+					out[e.ID] = updateStatus(&placed, p.DataDir, m.JobID, stagingDir, e, sum, st.Mode().Perm(), staged)
 				}
 				continue
 			}

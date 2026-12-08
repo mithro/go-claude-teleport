@@ -128,6 +128,9 @@ type validator struct {
 	// jobs/<id>/installed.json — the ONLY thing a later Uninstall/
 	// DeleteInstalled may remove (ruling R-P3-B1f N3).
 	placed []installedRecord
+	// installedRec is installed.json as replacePlaced read it, once per
+	// Install, and has kept up to date since (nil = not read yet).
+	installedRec map[string]installedRecord
 }
 
 func newValidator(m *Manifest, p session.Paths, mode validatorMode) (*validator, error) {

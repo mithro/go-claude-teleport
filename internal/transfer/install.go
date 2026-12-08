@@ -594,7 +594,7 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]strin
 				errs = append(errs, fmt.Errorf("hash %s: %w", e.Dst, err))
 				continue
 			}
-			if sum != rec.SHA256 {
+			if !rec.holds(sum) {
 				continue // changed since this job installed it: left in place
 			}
 			if err := os.Remove(dst); err != nil {
