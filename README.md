@@ -436,16 +436,27 @@ deletes memory files, and it deletes only manifest entries this specific
 job recorded as installed, re-verifying each file's hash first, so anything
 touched since is left alone.
 
-When a transfer or pack stream fails on a remote host, the step's error
-carries what the helper there wrote to its stderr. That can be a line for
-every file, so only the end of it is kept: at most the last 16 KiB, after a
-note saying how many earlier bytes are not shown. The reason for the failure
-is the last thing the helper writes.
-
 The only existing file ever overwritten on the destination is an older copy
 of the *same* session's transcript when the incoming one extends it (a
 fast-forward — how teleporting back works). Anything else that already
 exists with different content stops the job at preflight.
+
+When a transfer or pack stream fails on a remote host, the step's error
+(in the log and in `status`) leads with that host's failure and ends with
+what its helper wrote to stderr: the last whole lines of it, at most 2 KiB,
+after a note saying how many earlier bytes are not shown. When the helper
+itself reports the failure (a file it cannot read, a full disk), that report
+is the last thing it writes, so it is there. When the helper is killed or
+the link is lost, it says nothing and the error has only its exit status or
+the link's own error.
+
+The helper no longer writes a line for every file it sends or receives
+(`claude-teleport remote stream … --verbose`, run by hand, still does). Older
+versions did, and read that output only once the stream had ended, which
+hung any transfer of more than about 15,000 files to or from a remote host.
+The reading is done by the host that runs the teleport, so that is the host
+to upgrade: a new version there works with an older helper at the other end,
+and an old version there still hangs against an older helper.
 
 ### `--dry-run` and `inspect`
 
