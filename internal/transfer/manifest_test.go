@@ -162,7 +162,7 @@ func TestBuildHashOfUnmatchedRewriteEqualsRawFile(t *testing.T) {
 	// line, a line that is not JSON, and no newline after the last record.
 	writeFile(t, files[1].Path(),
 		`{"type":"user","cwd":"/home/alice/work","sessionId":"`+sid+`"}`+"\n"+
-			`{ "type" : "assistant", "n" : 1.50, "a" : "café x\/y" }`+"\r\n"+
+			`{ "type" : "assistant", "n" : 1.50, "a" : "caf\u00e9 x\/y" }`+"\r\n"+
 			"\n"+
 			"not json\n"+
 			`{"z":1,"a":{"/home/alice/work/main.go":12345678901234567890}}`)
@@ -183,6 +183,28 @@ func TestBuildHashOfUnmatchedRewriteEqualsRawFile(t *testing.T) {
 		}
 		if e.SHA256 != sha(string(raw)) || e.Size != int64(len(raw)) {
 			t.Errorf("%s: manifest sha256/size %s/%d differ from the raw file's %s/%d", e.Src, e.SHA256, e.Size, sha(string(raw)), len(raw))
+		}
+	}
+}
+
+// TestBuildUnparseableJSONDocumentIsAnErrorNamingTheFile pins what happens
+// to a .json session file that is not one JSON document — including the
+// case the decode/re-encode rewrite used to let through by silently
+// dropping the junk: a complete value followed by "}" or "]". It stops the
+// build, like every other unparseable .json, and the error says which file.
+// (With an empty path map nothing is rewritten and nothing is parsed.)
+func TestBuildUnparseableJSONDocumentIsAnErrorNamingTheFile(t *testing.T) {
+	for _, bad := range []string{`{"a":"/a"}}`, `["/a"]]`, `{"a":"/a"} trailing`, `{"a":`} {
+		_, home, files := sourceTree(t)
+		todo := files[3]
+		writeFile(t, todo.Path(), bad)
+		pm := session.NewPathMap(session.Mapping{From: home, To: bobHome(home)})
+		_, err := Build(context.Background(), sid, session.ID(sid), "a", "b", files, pm)
+		if err == nil || !strings.Contains(err.Error(), todo.Path()) || !strings.Contains(err.Error(), "rewrite json: parse") {
+			t.Errorf("%s: err = %v, want a parse error naming %s", bad, err, todo.Path())
+		}
+		if _, err := Build(context.Background(), sid, session.ID(sid), "a", "b", files, session.NewPathMap()); err != nil {
+			t.Errorf("%s: with an empty path map the file is copied raw, but Build failed: %v", bad, err)
 		}
 	}
 }
