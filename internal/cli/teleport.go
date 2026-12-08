@@ -258,6 +258,13 @@ func continueFlags(stored, given orchestrate.Options, liveRunner bool) (notes []
 	if given.DestConfigDir != "" && given.DestConfigDir != stored.DestConfigDir {
 		notes = append(notes, fmt.Sprintf("  --dest-config-dir %s: this job was planned against %s and keeps it (abandon it to start over elsewhere)", given.DestConfigDir, storedConfigDir(stored)))
 	}
+	if given.SourceConfigDir != "" && given.SourceConfigDir != stored.SourceConfigDir {
+		was := stored.SourceConfigDir
+		if was == "" {
+			was = "the source's default config dir"
+		}
+		notes = append(notes, fmt.Sprintf("  --source-config-dir %s: this job was planned against the session in %s and keeps it (abandon it to start over elsewhere)", given.SourceConfigDir, was))
+	}
 	if given.TmuxSocket != "" && given.TmuxSocket != stored.TmuxSocket {
 		was := stored.TmuxSocket
 		if was == "" {
