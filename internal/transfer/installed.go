@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/mithro/go-claude-teleport/internal/job"
 	"github.com/mithro/go-claude-teleport/internal/session"
@@ -70,6 +71,37 @@ func installedPath(dataDir, jobID string) (string, error) {
 	return filepath.Join(job.Dir(dataDir, jobID), "installed.json"), nil
 }
 
+// lockInstalled takes the advisory lock (flock on installed.json.lock)
+// that every reader and writer of one job's record holds: shared to read,
+// exclusive to append a journal line or to fold the journal into the file.
+//
+// The driver allows one runner per job, but only on its own host: the same
+// session driven from the other host, or an abandon run while a helper is
+// still installing, puts two helpers on one record. Without the lock, a
+// line appended between a fold's read and its removal of the journal would
+// be lost, and a reader could see the file from before a fold and the
+// journal from after it.
+func lockInstalled(path string, how int) (func(), error) {
+	lf, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(lf.Fd()), how)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		lf.Close()
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return func() {
+		syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+		lf.Close()
+	}, nil
+}
+
 // loadInstalled reads the record, keyed by cleaned Dst. A missing file
 // means this job installed nothing here — so nothing here may be deleted.
 func loadInstalled(dataDir, jobID string) (map[string]installedRecord, error) {
@@ -77,6 +109,21 @@ func loadInstalled(dataDir, jobID string) (map[string]installedRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := lockInstalled(path, syscall.LOCK_SH)
+	if errors.Is(err, os.ErrNotExist) {
+		// No job directory: nothing was ever recorded.
+		installedReads.Add(1)
+		return map[string]installedRecord{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	defer unlock()
+	return readInstalled(path)
+}
+
+// readInstalled is loadInstalled for a caller that holds the lock.
+func readInstalled(path string) (map[string]installedRecord, error) {
 	installedReads.Add(1)
 	raw, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -110,9 +157,9 @@ func loadInstalled(dataDir, jobID string) (map[string]installedRecord, error) {
 	return out, nil
 }
 
-// installedReads counts loadInstalled calls, for the test that holds an
-// Install to reading the record a fixed number of times however many files
-// it replaces.
+// installedReads counts reads of the record, for the test that holds an
+// Install to reading it a fixed number of times however many files it
+// replaces.
 var installedReads atomic.Int64
 
 // journalSuffix names installed.json's journal: one installedRecord per
@@ -137,6 +184,11 @@ func appendInstalled(dataDir, jobID string, r installedRecord) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("record installed: %w", err)
 	}
+	unlock, err := lockInstalled(path, syscall.LOCK_EX)
+	if err != nil {
+		return fmt.Errorf("record installed: %w", err)
+	}
+	defer unlock()
 	f, err := os.OpenFile(path+journalSuffix, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("record installed: %w", err)
@@ -153,6 +205,33 @@ func appendInstalled(dataDir, jobID string, r installedRecord) error {
 	return nil
 }
 
+// amendInstalled reads the record, lets change alter it, and writes it
+// back with the journal folded in — all under the exclusive lock, so no
+// line another helper appends meanwhile is lost. Nothing is written when
+// change reports that it altered nothing.
+func amendInstalled(dataDir, jobID string, change func(all map[string]installedRecord) bool) error {
+	path, err := installedPath(dataDir, jobID)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("record installed: %w", err)
+	}
+	unlock, err := lockInstalled(path, syscall.LOCK_EX)
+	if err != nil {
+		return fmt.Errorf("record installed: %w", err)
+	}
+	defer unlock()
+	all, err := readInstalled(path)
+	if err != nil {
+		return err
+	}
+	if !change(all) {
+		return nil
+	}
+	return writeInstalled(path, all)
+}
+
 // CloseInstalled marks every record of the job closed: the job is over
 // (finished or abandoned), so nothing it placed may be replaced any more —
 // see installedRecord.Open. The records themselves stay: they are still
@@ -162,18 +241,16 @@ func CloseInstalled(dataDir, jobID string) error {
 	if err != nil {
 		return err
 	}
-	all, err := loadInstalled(dataDir, jobID)
-	if err != nil {
-		return err
+	if _, err := os.Lstat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
+		return nil // no job directory: nothing recorded, nothing to close
 	}
-	if len(all) == 0 {
-		return nil
-	}
-	for dst, r := range all {
-		r.Open = false
-		all[dst] = r
-	}
-	return writeInstalled(path, all)
+	return amendInstalled(dataDir, jobID, func(all map[string]installedRecord) bool {
+		for dst, r := range all {
+			r.Open = false
+			all[dst] = r
+		}
+		return len(all) > 0
+	})
 }
 
 // saveInstalled merges recs into jobs/<id>/installed.json (temp + rename,
@@ -183,23 +260,19 @@ func saveInstalled(dataDir, jobID string, recs []installedRecord) error {
 	if len(recs) == 0 {
 		return nil
 	}
-	path, err := installedPath(dataDir, jobID)
-	if err != nil {
-		return err
-	}
-	all, err := loadInstalled(dataDir, jobID)
-	if err != nil {
-		return err
-	}
-	for _, r := range recs {
-		r.Dst = filepath.Clean(r.Dst)
-		all[r.Dst] = r
-	}
-	return writeInstalled(path, all)
+	return amendInstalled(dataDir, jobID, func(all map[string]installedRecord) bool {
+		for _, r := range recs {
+			r.Dst = filepath.Clean(r.Dst)
+			all[r.Dst] = r
+		}
+		return true
+	})
 }
 
 // writeInstalled replaces installed.json with all (temp + rename, 0600)
-// and then drops the journal, whose lines all already holds.
+// and then drops the journal, whose lines all already holds. The caller
+// holds the exclusive lock. The temporary file has a name of its own, so
+// that not even an unlocked writer of another version shares it.
 func writeInstalled(path string, all map[string]installedRecord) error {
 	f := installedFile{Version: 1}
 	for _, r := range all {
@@ -210,16 +283,21 @@ func writeInstalled(path string, all map[string]installedRecord) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	tf, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return fmt.Errorf("record installed: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, blob, 0o600); err != nil {
-		return fmt.Errorf("record installed: %w", err)
+	tmp := tf.Name()
+	_, werr := tf.Write(blob)
+	if cerr := tf.Close(); werr == nil {
+		werr = cerr
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("record installed: %w", err)
+		return fmt.Errorf("record installed: %w", werr)
 	}
 	if err := os.Remove(path + journalSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("record installed: %w", err)
