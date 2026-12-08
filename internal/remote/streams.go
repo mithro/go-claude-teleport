@@ -125,6 +125,14 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		// reloaded manifest's TmpDir is empty (json:"-"), which sendFile
 		// would otherwise fall back to os.TempDir() for.
 		m.TmpDir = jobDir
+		// A send that was killed (SIGKILL, a lost link taking the helper
+		// with it) never got to remove the file it was sending from. One
+		// job has one send at a time, so any such file here is stale.
+		if stale, err := filepath.Glob(filepath.Join(jobDir, "rewrite-*.tmp")); err == nil {
+			for _, f := range stale {
+				os.Remove(f)
+			}
+		}
 		v, err := l.planView(jobID)
 		if err != nil {
 			return err

@@ -140,6 +140,12 @@ func TestSendWritesRewriteTempFilesInJobDirNotTmp(t *testing.T) {
 	if err := srcEP.JournalPut(context.Background(), j); err != nil {
 		t.Fatal(err)
 	}
+	// What an earlier send of this job leaves when it is killed outright:
+	// the next send clears it away.
+	stale := filepath.Join(job.Dir(src.DataDir, jobID), "rewrite-123456.tmp")
+	if err := os.WriteFile(stale, []byte("half a transcript"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r, err := srcEP.OpenStream(context.Background(), StreamTar, jobID, "send:1")
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +153,11 @@ func TestSendWritesRewriteTempFilesInJobDirNotTmp(t *testing.T) {
 	if _, err := io.Copy(io.Discard, r); err != nil {
 		t.Fatalf("send stream copy: %v", err)
 	}
+	t.Cleanup(func() {
+		if left, _ := filepath.Glob(filepath.Join(job.Dir(src.DataDir, jobID), "rewrite-*.tmp")); len(left) != 0 {
+			t.Errorf("rewrite temp files left in the job dir after the send: %v", left)
+		}
+	})
 	if err := r.Close(); err != nil {
 		t.Fatalf("send failed — a rewrite temp file went to the read-only /tmp instead of the job dir: %v", err)
 	}
