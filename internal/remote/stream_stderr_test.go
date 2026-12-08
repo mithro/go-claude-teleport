@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -79,11 +80,20 @@ func (f *noisyFixture) exec(t *testing.T) sshtest.ExecFunc {
 		case ok && len(args) == 5 && strings.HasPrefix(args[4], "send:"):
 			chunk := bytes.Repeat([]byte{'d'}, noisyChunk)
 			line := 0
-			for sent := 0; sent < noisyPayload; sent += noisyChunk {
-				if _, err := stdout.Write(chunk); err != nil {
-					return 1
+			limit := int64(noisyPayload)
+			if args[4] == "send:endless" {
+				limit = 1 << 50 // more than anyone will wait for
+			}
+			for sent := int64(0); sent < limit; sent += noisyChunk {
+				_, err := stdout.Write(chunk)
+				if err == nil {
+					err = writeNoise(stderr, perChunk, &line)
 				}
-				if err := writeNoise(stderr, perChunk, &line); err != nil {
+				if err != nil {
+					// The driver closed the stream: note how far this got.
+					f.mu.Lock()
+					f.received[args[4]] = sent
+					f.mu.Unlock()
 					return 1
 				}
 			}
@@ -232,6 +242,66 @@ func TestStreamFailureReportsTheEndOfALargeStderr(t *testing.T) {
 	}
 	if len(msg) > maxStreamStderr+1024 {
 		t.Errorf("Close error is %d bytes; at most %d of stderr are to be kept", len(msg), maxStreamStderr)
+	}
+}
+
+// A caller that stops reading a send-direction stream part-way (the pump,
+// once the destination has failed) must not have Close read the rest of
+// what the remote has to send: here that never ends. Close stops the remote
+// and says the stream was abandoned.
+func TestStreamCloseAbandonsASendStreamNotReadToItsEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), noisyTimeout)
+	defer cancel()
+	c, f := newNoisyClient(t, ctx)
+	s, err := c.OpenStream(ctx, StreamTar, sid, "send:endless")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.CopyN(io.Discard, s, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = s.Close()
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("Close took %v: it read on instead of stopping the remote", took)
+	}
+	if !errors.Is(err, ErrStreamAbandoned) {
+		t.Errorf("Close = %v, want ErrStreamAbandoned", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("Close only returned because the test's context expired")
+	}
+	stopped := func() bool { f.mu.Lock(); defer f.mu.Unlock(); _, ok := f.received["send:endless"]; return ok }
+	for !stopped() && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !stopped() {
+		t.Error("the remote was still sending after Close")
+	}
+}
+
+// Read on a recv-direction stream waits for the remote to finish and then
+// reports EOF, as Local's stream does: nothing comes back on one.
+func TestStreamRecvReadWaitsForTheRemoteThenEOF(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), noisyTimeout)
+	defer cancel()
+	c, _ := newNoisyClient(t, ctx)
+	s, err := c.OpenStream(ctx, StreamTar, sid, "recv:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan error, 1)
+	go func() { _, err := s.Read(make([]byte, 1)); read <- err }()
+	select {
+	case err := <-read:
+		t.Fatalf("Read returned %v while the remote was still waiting for input", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close = %v", err)
+	}
+	if err := <-read; err != io.EOF {
+		t.Errorf("Read = %v, want io.EOF", err)
 	}
 }
 

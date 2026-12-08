@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/claudecfg"
@@ -138,6 +139,10 @@ func remoteCommand(exe string, argv []string) string {
 // to grow without bound.
 const maxCapturedStderrLines = 10
 
+// maxCapturedStderrLine is how much of each of those lines is kept: they are
+// joined into one error message, and a line can be up to maxStderrLine long.
+const maxCapturedStderrLine = 400
+
 // NewClient runs `<exe> remote serve` over ssh (via remoteCommand's PATH
 // fallback, HK-2) and performs hello.
 func NewClient(ctx context.Context, ssh *sshx.Client, remoteExe string, logf func(string, ...any)) (*Client, error) {
@@ -176,7 +181,7 @@ func NewClient(ctx context.Context, ssh *sshx.Client, remoteExe string, logf fun
 			logf("remote %s: %s", ssh, line)
 			stderrMu.Lock()
 			if collecting && len(stderrLines) < maxCapturedStderrLines {
-				stderrLines = append(stderrLines, line)
+				stderrLines = append(stderrLines, clipLine(line, maxCapturedStderrLine))
 			}
 			stderrMu.Unlock()
 		})
@@ -276,6 +281,11 @@ type sshStream struct {
 	stderr     *stderrTail
 	stdoutDone chan struct{}
 
+	// readEnded is set once Read has reported EOF or an error: the caller
+	// has seen all there is. Close on a send-direction stream without it is
+	// the caller giving up part-way.
+	readEnded atomic.Bool
+
 	cwOnce sync.Once
 	cwErr  error
 
@@ -283,13 +293,25 @@ type sshStream struct {
 	closeErr  error
 }
 
+// ErrStreamAbandoned is what Close reports for a send-direction stream that
+// was closed before it had been read to its end: the remote was stopped
+// part-way, so nothing is known about whether it would have succeeded.
+var ErrStreamAbandoned = errors.New("closed before the remote had finished sending")
+
 // Read reads what the remote sends on a send-direction stream. A
-// recv-direction stream has nothing to read: it reports EOF at once.
+// recv-direction stream carries nothing back (Endpoint.OpenStream): as with
+// Local's stream, Read on one waits for the remote to finish and then
+// reports EOF.
 func (s *sshStream) Read(b []byte) (int, error) {
 	if s.stdoutDone != nil {
+		<-s.stdoutDone
 		return 0, io.EOF
 	}
-	return s.p.Stdout.Read(b)
+	n, err := s.p.Stdout.Read(b)
+	if err != nil {
+		s.readEnded.Store(true)
+	}
+	return n, err
 }
 
 func (s *sshStream) Write(b []byte) (int, error) { return s.p.Stdin.Write(b) }
@@ -315,18 +337,29 @@ func (s *sshStream) CloseWrite() error {
 	return s.cwErr
 }
 
-// Close half-closes stdin (a no-op if CloseWrite already ran), drains any
-// trailing stdout, waits for the remote stderr to end, then waits for the
-// remote process: a non-zero exit becomes the error, with the end of the
-// remote stderr text (at most maxStreamStderr bytes of it; the error says
-// so when there was more). Idempotent.
+// Close half-closes stdin (a no-op if CloseWrite already ran), waits for the
+// remote's stdout and stderr to end, then waits for the remote process: a
+// non-zero exit becomes the error, with the end of the remote stderr text
+// (at most maxStreamStderr bytes of it; the error says so when there was
+// more). Idempotent.
+//
+// A send-direction stream that has not been read to its end is abandoned
+// instead: its session is closed, which stops the remote, and Close reports
+// ErrStreamAbandoned. Waiting would mean reading everything the remote still
+// has to send, however much that is, only to throw it away; a caller that
+// stops reading part-way (the destination failed, say) has no use for it.
 func (s *sshStream) Close() error {
 	s.closeOnce.Do(func() {
 		s.CloseWrite()
+		if s.stdoutDone == nil && !s.readEnded.Load() {
+			s.p.Close()
+			s.stderr.Wait()
+			s.p.Wait()
+			s.closeErr = fmt.Errorf("stream %s/%s: %w", s.kind, s.id, ErrStreamAbandoned)
+			return
+		}
 		if s.stdoutDone != nil {
 			<-s.stdoutDone
-		} else {
-			io.Copy(io.Discard, s.p.Stdout)
 		}
 		s.stderr.Wait()
 		err := s.p.Wait()

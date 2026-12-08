@@ -299,6 +299,11 @@ func AddTransportCommands(root *cobra.Command) {
 			}
 			opts, closeProbe := serverLocalOptions(cmd.Context(), e.env, stderrLogf(e.stderr))
 			defer closeProbe()
+			// The line per file is for someone running this by hand with
+			// --verbose. The driving side never asks for it: it shows none
+			// of this command's stderr unless the stream fails, and then
+			// the lines would crowd out the reason.
+			opts.StreamFileLines, _ = cmd.Flags().GetBool("verbose")
 			local := remote.NewLocal(p, selfExe(), opts)
 			if err := remote.ServeStream(cmd.Context(), remote.StreamKind(args[0]), args[1], args[2], e.stdin, e.stdout, local); err != nil {
 				return fail(ExitFailed, "%v", err)
