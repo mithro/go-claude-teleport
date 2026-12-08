@@ -141,7 +141,7 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 			continue
 		}
 		switch st {
-		case transfer.Absent, transfer.StagedMismatch:
+		case transfer.Absent, transfer.StagedMismatch, transfer.UpdateCandidate:
 			toSend++
 		case transfer.FFCandidate:
 			toSend++
@@ -151,7 +151,7 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 			replaced++
 		case transfer.PresentSame:
 			same++
-		case transfer.StagedSame:
+		case transfer.StagedSame, transfer.StagedUpdate:
 			staged++
 		}
 	}

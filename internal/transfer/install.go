@@ -56,6 +56,13 @@ type InstallReport struct {
 	// the destination file existed before this job touched it, so
 	// abandon --delete-destination-files must never remove it.
 	ForceOverwritten int
+	// UpdatedIDs is the manifest ids of repository files this call
+	// replaced with a newer copy from the source (StagedUpdate; see
+	// update.go). Each was, until then, exactly the file this job's own
+	// earlier Install had placed — this destination's installed.json says
+	// so — so these ARE this job's files: the caller records them like
+	// InstalledIDs, with the new hash.
+	UpdatedIDs []int `json:"UpdatedIDs,omitempty"`
 }
 
 type InstallExtras struct {
@@ -390,6 +397,12 @@ func install(ctx context.Context, m *Manifest, st map[int]Status, stagingDir str
 			}
 			rep.ForceOverwritten++
 			installed[e.Dst] = true
+		case StagedUpdate:
+			if err := v.replacePlaced(stagingDir, e); err != nil {
+				return err
+			}
+			installed[e.Dst] = true
+			rep.UpdatedIDs = append(rep.UpdatedIDs, e.ID)
 		default:
 			return fmt.Errorf("install %s: status %s — refusing (nothing after this entry was touched)", e.Dst, st[e.ID])
 		}

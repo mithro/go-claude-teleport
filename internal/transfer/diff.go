@@ -25,6 +25,13 @@ const (
 	PresentDifferent Status = "present-different"
 	FFCandidate      Status = "ff-candidate"
 	StagedMismatch   Status = "staged-mismatch"
+	// UpdateCandidate and StagedUpdate (protocol 7; see update.go): Dst
+	// holds a repository file that differs from the manifest's but is
+	// still exactly what THIS job's Install placed there, so the source's
+	// newer copy may replace it. UpdateCandidate has no verified staged
+	// copy yet (it is sent); StagedUpdate has one (install places it).
+	UpdateCandidate Status = "update-candidate"
+	StagedUpdate    Status = "staged-update"
 )
 
 // StagedPath is stagingDir/<id>; the in-flight file is StagedPath+".part";
@@ -170,6 +177,7 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 		return nil, err
 	}
 	var refusals []Refusal
+	var placed map[string]installedRecord // installed.json, read when first needed
 	for _, e := range m.Entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -255,6 +263,9 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 			}
 			if !e.FFAllowed {
 				out[e.ID] = PresentDifferent
+				if updatable(e) {
+					out[e.ID] = updateStatus(&placed, p.DataDir, m.JobID, stagingDir, e, sum, staged)
+				}
 				continue
 			}
 			if !staged {
@@ -282,7 +293,8 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 }
 
 // Need lists entry ids that must be sent given statuses (manifest order):
-// absent, staged-mismatch, ff-candidate, and present-different for FFAllowed
+// absent, staged-mismatch, ff-candidate, update-candidate, and
+// present-different for FFAllowed
 // entries (only reachable after Blocking passed with --force). Need has no
 // staging-dir parameter, so an ff-candidate that is ALREADY staged is listed
 // again; Receive (Task 12) skips an entry whose verified staged copy exists,
@@ -292,7 +304,7 @@ func Need(m *Manifest, st map[int]Status) []int {
 	var ids []int
 	for _, e := range m.Entries {
 		switch st[e.ID] {
-		case Absent, StagedMismatch, FFCandidate:
+		case Absent, StagedMismatch, FFCandidate, UpdateCandidate:
 			ids = append(ids, e.ID)
 		case PresentDifferent:
 			if e.FFAllowed {
@@ -304,7 +316,8 @@ func Need(m *Manifest, st map[int]Status) []int {
 }
 
 // Pending lists entry ids with no verified staged (or better) copy yet:
-// Absent and StagedMismatch only. Unlike Need — deliberately over-inclusive
+// Absent, StagedMismatch and UpdateCandidate (which, unlike an
+// ff-candidate, says so itself: once staged it is StagedUpdate). Unlike Need — deliberately over-inclusive
 // so a re-send of an already-staged ff-candidate is never skipped by
 // mistake — Pending is the completeness check: an ff-candidate, a
 // present-same/staged-same, or a present-different FFAllowed entry (which,
@@ -324,7 +337,7 @@ func Pending(m *Manifest, st map[int]Status) []int {
 	var ids []int
 	for _, e := range m.Entries {
 		switch st[e.ID] {
-		case Absent, StagedMismatch:
+		case Absent, StagedMismatch, UpdateCandidate:
 			ids = append(ids, e.ID)
 		}
 	}

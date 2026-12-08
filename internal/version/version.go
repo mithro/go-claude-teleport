@@ -81,4 +81,16 @@ var Version = "dev"
 // too, while the driver renders its figure under the new meaning — a
 // number that looks exact and is silently too high. Left out (nil), the
 // argument means "nothing is excluded", which is the 6 behaviour.
+//
+// The same bump carries `continue`'s re-send of a repository file the
+// source changed after this job installed it. manifest-diff can answer
+// with two new statuses, update-candidate and staged-update (the
+// destination's copy is still exactly what this job's install placed, per
+// the destination's own installed.json, so the newer copy may replace it);
+// the source's tar stream sends an update-candidate; install places a
+// staged-update and reports it in InstallReport.UpdatedIDs. A protocol-6
+// destination never produces the statuses (the file stays
+// present-different and install stops, as before); a 6 source would not
+// send an update-candidate, leaving the transfer step waiting for a file
+// that never comes.
 const Protocol = 7
