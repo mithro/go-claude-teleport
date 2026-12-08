@@ -226,6 +226,53 @@ func TestE2EProfileStartConfirmsInTheProfile(t *testing.T) {
 	}
 }
 
+// ~/.claude is a symlink to a profile directory on a host whose `claude`
+// is claude-profile's launcher: the directory is fine, only the name
+// "default" is reserved. The session goes in under the profile's name,
+// whether it is new there or already in that directory.
+func TestBindDestUsesTheProfileNameOfASymlinkedDefault(t *testing.T) {
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	if err := os.RemoveAll(dst.paths.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	work := addProfile(t, dst, "work")
+	if err := os.Symlink(work.ConfigDir, dst.paths.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, already := range []bool{false, true} {
+		if already {
+			tr := filepath.Join(work.ProjectDir("/w/p"), sid+".jsonl")
+			os.MkdirAll(filepath.Dir(tr), 0o700)
+			if err := os.WriteFile(tr, []byte(`{"type":"user","cwd":"/w/p"}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+		hi, err := dst.ep.Hello(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hi.HasClaudeProfile, hi.ClaudeIsProfileLauncher = true, true
+		p := &Plan{DestInfo: hi, Session: &session.Session{ID: session.ID(sid)}}
+		p.SourceInfo.Home = "/home/alice"
+		p.Options.SourceConfigDir = "/home/alice/.claude"
+		if err := p.bindDest(context.Background(), Options{}, dst.ep); err != nil {
+			t.Fatalf("already there %v: %v", already, err)
+		}
+		if p.Options.DestConfigDir != work.ConfigDir || !strings.Contains(p.DestConfigWhy, "same directory") {
+			t.Errorf("already there %v: dest %q (%s), want the work profile", already, p.Options.DestConfigDir, p.DestConfigWhy)
+		}
+		// Asked for by name, the reserved default is still refused.
+		dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+		q := &Plan{DestInfo: hi, Session: &session.Session{ID: session.ID(sid)}}
+		q.SourceInfo.Home = "/home/alice"
+		var re *RefusedError
+		if err := q.bindDest(context.Background(), Options{DestProfile: "default"}, dst.ep); !asRefused(err, &re) {
+			t.Errorf("already there %v: --dest-profile default must be refused, got %v", already, err)
+		}
+	}
+}
+
 func TestPreflightRefusesAnUnknownDestProfile(t *testing.T) {
 	src := newHost(t, "laptop.example", "alice", nil)
 	dst := newHost(t, "big-storage.example", "bob", nil)

@@ -63,6 +63,26 @@ func holds(profiles []session.Profile, dir string, known []session.Profile) bool
 	return false
 }
 
+// profileAlias finds a named, non-default profile that is the same real
+// directory as dir, according to the host's own list.
+func profileAlias(known []session.Profile, dir string) (session.Profile, bool) {
+	real := ""
+	for _, k := range known {
+		if sameDir(k.Dir, dir) {
+			real = k.Real
+		}
+	}
+	if real == "" {
+		return session.Profile{}, false
+	}
+	for _, k := range known {
+		if !k.Default && k.Name != "" && k.Real == real && !sameDir(k.Dir, dir) {
+			return k, true
+		}
+	}
+	return session.Profile{}, false
+}
+
 func profileDirs(profiles []session.Profile) string {
 	dirs := make([]string, 0, len(profiles))
 	for _, p := range profiles {
@@ -151,6 +171,15 @@ func (p *Plan) bindDest(ctx context.Context, o Options, dst remote.Endpoint) err
 			if srcName != "" && srcName != session.DefaultProfile {
 				why = fmt.Sprintf("the destination's own default: it has no profile %q", srcName)
 			}
+		}
+	}
+	// Under claude-profile's launcher the name matters: ~/.claude is
+	// reserved, but the very same directory may also be a profile
+	// (~/.claude a symlink to ~/.claude-work). When nobody asked for the
+	// default by name, use the name that can be resumed.
+	if p.DestInfo.ClaudeIsProfileLauncher && sameDir(want, session.DefaultConfigDir(home)) && o.DestConfigDir == "" && o.DestProfile == "" {
+		if alias, ok := profileAlias(profiles, want); ok {
+			want, why = alias.Dir, why+fmt.Sprintf(" (profile %s is the same directory as %s)", alias.Name, session.DefaultConfigDir(home))
 		}
 	}
 	if p.DestInfo.ClaudeIsProfileLauncher && sameDir(want, session.DefaultConfigDir(home)) {
