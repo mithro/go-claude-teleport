@@ -64,7 +64,7 @@ func TestLocalDeleteInstalledOnlyNamedIDs(t *testing.T) {
 	if _, err := l.Install(context.Background(), m, sid); err != nil {
 		t.Fatal(err)
 	}
-	deleted, err := l.DeleteInstalled(context.Background(), m, []int{2})
+	deleted, err := l.DeleteInstalled(context.Background(), m, []int{2}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

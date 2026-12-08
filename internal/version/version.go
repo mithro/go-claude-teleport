@@ -72,4 +72,17 @@ var Version = "dev"
 // The git-source-facts op also gained an optional argument, the scope of
 // the gitignored summary (gitx.IgnoredScope); a 5 peer ignores it, which
 // only costs it work, but it has no summary to scope in the first place.
-const Protocol = 6
+//
+// Bumped to 7 by the profile follow-ups. delete-installed gained an
+// optional argument, moved (transfer.Moved): after `continue` followed a
+// session that was moved to another config dir on the destination, the
+// manifest names the session files where they are now and the
+// destination's own record of what the job installed names where they were
+// written; the argument is what lets the destination match the two. A
+// protocol-6 destination ignores it, deletes nothing of the session, and
+// reports "0 file(s) deleted" as if there had been nothing to delete —
+// the wrong answer given quietly. The same release always passes
+// --config-dir to the placeholder typed into a pane (for ~/.claude too)
+// and may add --export-config-dir, which an older claude-teleport on that
+// host does not have.
+const Protocol = 7

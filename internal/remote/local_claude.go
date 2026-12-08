@@ -13,6 +13,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
+	"github.com/mithro/go-claude-teleport/internal/version"
 )
 
 const confirmPoll = 250 * time.Millisecond
@@ -140,11 +141,13 @@ func (l *Local) ConfirmClaude(ctx context.Context, ref *session.TmuxRef, id sess
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		rejected := ""
 		if ref != nil {
 			text, err := tmuxx.Capture(ctx, t, ref.PaneID)
 			if err != nil {
 				return nil, &Error{Code: "internal", Message: err.Error()}
 			}
+			rejected, _ = PlaceholderRejected(string(text))
 			if !haveMarkerBaseline {
 				markerBaseline, haveMarkerBaseline = text, true
 			} else {
@@ -160,6 +163,16 @@ func (l *Local) ConfirmClaude(ctx context.Context, ref *session.TmuxRef, id sess
 		reg, ok, err := l.ClaudeStatus(ctx, id)
 		if err != nil {
 			return nil, err
+		}
+		// Only when no Claude is running the session AND the pane is back
+		// at its shell. A placeholder that was accepted is still the
+		// pane's foreground while it prints the source pane's saved
+		// output — whose first line may read exactly like a rejection —
+		// and until the Claude it starts has registered; one that was
+		// rejected has exited.
+		if !ok && rejected != "" && l.paneAtShell(ctx, t, ref.PaneID) {
+			return nil, &Error{Code: "conflict", Message: fmt.Sprintf("the claude-teleport found on PATH in pane %s on %s %s (%q): it is an older version than this one (%s). Install the same version on %s, then run claude-teleport continue %s",
+				tmuxx.RefString(ref), l.Hostname, PlaceholderRejectedMarker, rejected, version.Version, l.Hostname, id)}
 		}
 		switch {
 		case !ok:
@@ -265,6 +278,34 @@ const paneTailLines = 12
 // PaneTailMarker introduces the pane excerpt in a failed confirmation's
 // message; the driver looks for it to know the reason is already on show.
 const PaneTailMarker = " shows:\n"
+
+// paneAtShell reports whether nothing but shells runs in the pane: the
+// process tmux started there has no descendant that is not a shell (the
+// same reading of "foreground" as tmuxx.State). Anything that cannot be
+// established — the pane's pid, the process table — is a no: the caller
+// then keeps waiting, which is what it did before it could tell.
+func (l *Local) paneAtShell(ctx context.Context, t tmuxx.Transport, paneID string) bool {
+	panePID, err := tmuxx.PanePID(ctx, t, paneID)
+	if err != nil {
+		return false
+	}
+	procs, err := l.procs()
+	if err != nil {
+		return false
+	}
+	if _, ok := procs.Get(panePID); !ok {
+		return false
+	}
+	for _, pid := range procs.Subtree(panePID) {
+		if pid == panePID {
+			continue
+		}
+		if p, ok := procs.Get(pid); ok && !tmuxx.IsShell(p.Comm) {
+			return false
+		}
+	}
+	return true
+}
 
 // paneEscapes matches terminal escape sequences: CSI (ESC [ ... final
 // byte), OSC (ESC ] ... BEL or ESC \, never past the end of its line),

@@ -386,10 +386,22 @@ func mustEntry(m *transfer.Manifest, id int) transfer.Entry {
 // deferred lists manifest ids that git-attach applies itself.
 func (r *runner) deferred() map[int]bool { return deferredEntries(r.p) }
 
-// destConfigDir is what the placeholder typed on the destination is told
-// about the session's config dir ("" for $HOME/.claude).
-func (r *runner) destConfigDir() string {
-	return placeholderConfigDir(r.p.DestInfo.Home, r.p.DestInfo.ConfigDir)
+// destPaneConfig is what a command typed into the destination pane is told
+// about the session's config dir; sourcePaneConfig the same for the source
+// pane (the "teleported to" placeholder left there).
+func (r *runner) destPaneConfig() PaneConfig {
+	return paneConfig(r.p.DestInfo.Home, r.p.DestInfo.ConfigDir, endpointPaths(r.dst))
+}
+
+func (r *runner) sourcePaneConfig() PaneConfig {
+	return paneConfig(r.p.SourceInfo.Home, r.p.SourceInfo.ConfigDir, endpointPaths(r.src))
+}
+
+func endpointPaths(ep remote.Endpoint) session.Paths {
+	if ep == nil {
+		return session.Paths{}
+	}
+	return ep.Paths()
 }
 
 // settled lists, as a set, the repository files this job installed that
@@ -818,7 +830,7 @@ func (r *runner) runStart(ctx context.Context) error {
 		}
 	}
 	if !atTrustPrompt {
-		argv := PlaceholderArgv(r.id(), r.captureOnDest(), true, "", "", r.destConfigDir())
+		argv := PlaceholderArgv(r.id(), r.captureOnDest(), true, "", "", r.destPaneConfig())
 		if err := r.dst.StartClaude(ctx, r.p.DestRef, r.id(), r.p.JobID, argv); err != nil {
 			return err
 		}
@@ -885,7 +897,7 @@ func (r *runner) runShape(ctx context.Context) error {
 	}
 	switch r.p.TargetState {
 	case "suspended":
-		argv := SuspendArgv(r.id(), r.captureOnDest(), r.p.DestInfo.HasClaudeResume, r.destConfigDir())
+		argv := SuspendArgv(r.id(), r.captureOnDest(), r.p.DestInfo.HasClaudeResume, r.destPaneConfig())
 		r.logf("shape: typing %v", argv)
 		return r.dst.TypeCommand(ctx, r.p.DestRef, argv)
 	case "idle":
@@ -1052,8 +1064,7 @@ func (r *runner) runThawExit(ctx context.Context) error {
 	if r.p.CaptureEntryID >= 0 {
 		capture = filepath.Join(job.Dir(r.p.SourceInfo.DataDir, r.p.JobID), "capture.txt")
 	}
-	argv := PlaceholderArgv(r.id(), capture, false, r.p.DestInfo.Hostname, time.Now().UTC().Format(time.RFC3339),
-		placeholderConfigDir(r.p.SourceInfo.Home, r.p.SourceInfo.ConfigDir))
+	argv := PlaceholderArgv(r.id(), capture, false, r.p.DestInfo.Hostname, time.Now().UTC().Format(time.RFC3339), r.sourcePaneConfig())
 	return r.src.TypeCommand(ctx, r.p.Session.Tmux, argv)
 }
 
