@@ -415,10 +415,23 @@ func (r *runner) destConfigDir() string {
 // after a failed start keeps working. So the entry must still have the
 // hash it had when this job installed it (Plan.InstalledHashes). If the
 // manifest's hash has moved on, the difference is (also) the source's, and
-// calling it settled would leave the old content in place without a word;
-// that case stays what it always was, a difference install refuses to
-// overwrite. An entry installed by a version that did not record hashes is
-// not settled either: nothing says whose change it is.
+// calling it settled would leave the old content in place without a word.
+// That case is not settled; what happens to it depends on the destination's
+// copy, which only the destination can judge (transfer/update.go):
+//
+//	source     destination's copy            status              outcome
+//	unchanged  as installed                  present-same        nothing to do
+//	unchanged  changed                       present-different   settled: left as it is
+//	unchanged  gone                          absent              sent and installed again
+//	changed    as installed                  update-candidate,   the newer copy is sent and
+//	                                         then staged-update  replaces it (nothing is lost)
+//	changed    changed                       present-different   install stops and names the
+//	                                                             file (bothChanged)
+//	changed    gone                          absent              the newer copy is installed
+//	changed    already the source's new one  present-same        nothing to do
+//
+// An entry installed by a version that did not record hashes is not settled
+// either: nothing says whose change it is.
 //
 // The one exception is git's index file. Any status query rewrites it, on
 // either host, without anything having been staged, so its bytes differ
@@ -438,7 +451,7 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 		if e.Category != session.CatRepo && e.Category != session.CatWorktree {
 			continue
 		}
-		if was, ok := r.p.InstalledHashes[e.ID]; (!ok || was != e.SHA256) && !isGitIndex(e.Dst) {
+		if was, ok := r.p.InstalledHashes[e.ID]; (!ok || was != e.SHA256) && !transfer.IsGitIndex(e.Dst) {
 			continue
 		}
 		set[e.ID] = true
@@ -456,18 +469,44 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 	return set, nil
 }
 
-// isGitIndex reports whether path is a git index file: .git/index of a
-// checkout, or .git/worktrees/<name>/index of a linked worktree.
-func isGitIndex(path string) bool {
-	if filepath.Base(path) != "index" {
-		return false
+// bothChanged is the stop for a repository file this job installed that has
+// since changed on BOTH hosts: the manifest's hash is no longer the one
+// recorded when it was installed (the source moved on), and the destination
+// reports its copy present-different — which, for such a file, means it is
+// no longer the copy this job placed (one that still is reads
+// update-candidate or staged-update, and is replaced). Neither version may
+// be overwritten without a word, so install does not start; every such file
+// is named, since the user has to decide each one.
+//
+// Left to the destination, this would end in the same place — Install
+// refuses a present-different entry — but with a message about --force and
+// diverged session copies, which says nothing true about this case.
+func (r *runner) bothChanged(m *transfer.Manifest, st map[int]transfer.Status, settled map[int]bool) error {
+	installed := make(map[int]bool, len(r.p.InstalledIDs))
+	for _, id := range r.p.InstalledIDs {
+		installed[id] = true
 	}
-	dir := filepath.Dir(path)
-	if filepath.Base(dir) == ".git" {
-		return true
+	var names []string
+	for _, e := range m.Entries {
+		if !installed[e.ID] || settled[e.ID] || st[e.ID] != transfer.PresentDifferent {
+			continue
+		}
+		if e.Category != session.CatRepo && e.Category != session.CatWorktree {
+			continue
+		}
+		if was, ok := r.p.InstalledHashes[e.ID]; ok && was != e.SHA256 {
+			names = append(names, e.Dst)
+		}
 	}
-	wts := filepath.Dir(dir)
-	return filepath.Base(wts) == "worktrees" && filepath.Base(filepath.Dir(wts)) == ".git"
+	if len(names) == 0 {
+		return nil
+	}
+	const show = 10
+	list := strings.Join(names[:min(len(names), show)], ", ")
+	if len(names) > show {
+		list += fmt.Sprintf(" and %d more", len(names)-show)
+	}
+	return fmt.Errorf("install: %d file(s) this job installed have since changed on BOTH hosts — the source has a newer version, and the destination's copy is no longer the one that was installed — so neither is overwritten: %s. To take the source's version, move the destination's copy out of the way and run continue again", len(names), list)
 }
 
 // foldInstalledIDs unions rep's fresh placements into Plan.InstalledIDs —
@@ -489,6 +528,13 @@ func isGitIndex(path string) bool {
 // just installed) gave the entry: that is what settled() later compares a
 // rebuilt manifest against, to tell a destination-side change from a
 // source-side one.
+//
+// rep.UpdatedIDs — repository files replaced by a newer copy from the
+// source — are recorded the same way, with the new hash. The destination
+// only ever replaces a file its own record says this job placed, so such an
+// id is this job's even when it is not in InstalledIDs yet (a remote
+// Install that failed part-way returns no report, so an earlier placement
+// can be missing here).
 func (r *runner) foldInstalledIDs(rep *transfer.InstallReport, im *transfer.Manifest) {
 	seen := make(map[int]bool, len(r.p.InstalledIDs))
 	for _, id := range r.p.InstalledIDs {
@@ -500,7 +546,7 @@ func (r *runner) foldInstalledIDs(rep *transfer.InstallReport, im *transfer.Mani
 			hashes[e.ID] = e.SHA256
 		}
 	}
-	for _, id := range rep.InstalledIDs {
+	for _, id := range append(append([]int(nil), rep.InstalledIDs...), rep.UpdatedIDs...) {
 		if !seen[id] {
 			r.p.InstalledIDs = append(r.p.InstalledIDs, id)
 			seen[id] = true
@@ -535,6 +581,9 @@ func (r *runner) installManifest(ctx context.Context) (*transfer.Manifest, error
 	}
 	settled, err := r.settled(ctx, m, st)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.bothChanged(m, st, settled); err != nil {
 		return nil, err
 	}
 	d := r.deferred()
@@ -669,6 +718,9 @@ func (r *runner) runInstall(ctx context.Context) error {
 	}
 	if err != nil {
 		return err
+	}
+	for _, id := range rep.UpdatedIDs {
+		r.logf("install: %s was installed by this job, is unchanged on the destination and is newer on the source; replaced with the source's copy", mustEntry(im, id).Dst)
 	}
 	r.logf("install: %d installed, %d already present, %d fast-forwarded, index merged %d, history +%d, project entry added %v, trust granted %v, memory copied %d (differs %d)",
 		rep.Installed, rep.SkippedSame, rep.FastForwarded, rep.IndexMerged, rep.HistoryAdded, rep.ProjectEntryAdded, rep.TrustGranted, len(rep.MemoryCopied), len(rep.MemoryDiffers))

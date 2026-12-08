@@ -198,8 +198,8 @@ func TestIsGitIndex(t *testing.T) {
 		"/r/.git/modules/m/index":   false,
 		"/r/worktrees/w/index":      false,
 	} {
-		if got := isGitIndex(path); got != want {
-			t.Errorf("isGitIndex(%q) = %v, want %v", path, got, want)
+		if got := transfer.IsGitIndex(path); got != want {
+			t.Errorf("IsGitIndex(%q) = %v, want %v", path, got, want)
 		}
 	}
 }
