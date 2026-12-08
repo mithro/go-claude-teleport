@@ -207,8 +207,10 @@ func (a *app) resolveSession(args []string) (*session.Session, error) {
 	}
 	// Asked from inside the session itself (CLAUDE_CODE_SESSION_ID, the
 	// pane): it is in this process's own config dir, which is then
-	// searched even where claude-profile hides it.
-	if sel.OwnEnvironment() {
+	// searched even where claude-profile hides it. Only then: Named also
+	// settles which copy of a session found in several config dirs is
+	// meant, and where nothing is hidden that question is still asked.
+	if sel.OwnEnvironment() && p.OwnHidden() {
 		p.Named = true
 	}
 	// Every config dir on this host, not only the one the environment
