@@ -151,7 +151,7 @@ func (a *app) rootCmd() *cobra.Command {
 	root.PersistentFlags().BoolVar(&tf.JSON, "json", false, "machine-readable output")
 	root.PersistentFlags().BoolVarP(&tf.Verbose, "verbose", "v", false, "verbose logging")
 	root.PersistentFlags().BoolVarP(&tf.Quiet, "quiet", "q", false, "quiet logging")
-	root.PersistentFlags().StringVar(&a.configDir, "config-dir", "", "local CLAUDE_CONFIG_DIR override")
+	root.PersistentFlags().StringVar(&a.configDir, "config-dir", "", "the Claude config dir to use on this machine (default: every profile is searched)")
 	a.flags = &tf
 
 	root.AddCommand(a.versionCmd(), a.internalFreezerCmd(), a.placeholderCmd(), newInspectCmd(a), a.listCmd(), a.compareConfigCmd(), newDoctorCmd(a))
@@ -198,8 +198,13 @@ func (a *app) resolveSession(args []string) (*session.Session, error) {
 		return nil, Exit(ExitUsage, "%v", err)
 	}
 	// Every config dir on this host, not only the one the environment
-	// names: the session's own Paths say which it was found in.
-	s, err := session.ResolveAcross(p, sel, a.probe())
+	// names: the session's own Paths say which it was found in. With
+	// --config-dir the user has said which one, and only it is searched.
+	resolve := session.ResolveAcross
+	if a.configDir != "" {
+		resolve = session.Resolve
+	}
+	s, err := resolve(p, sel, a.probe())
 	if errors.Is(err, session.ErrNotFound) {
 		return nil, Exit(ExitRefused, "%v", err)
 	}

@@ -91,8 +91,18 @@ func newAbandonCmd(a *app) *cobra.Command {
 			// Root both endpoints at the job's config dirs, or the
 			// destination clean-up below would look for what this job
 			// installed in the destination's DEFAULT config dir.
-			if err := orchestrate.Bind(ctx, p.Options, src, dst); err != nil {
+			//
+			// A destination config dir that is no longer there (the profile
+			// was removed or renamed) must not make the job impossible to
+			// abandon: what was installed under it is gone with it, and the
+			// rest of the clean-up does not depend on it.
+			srcOnly, dstOnly := p.Options, p.Options
+			srcOnly.DestConfigDir, dstOnly.SourceConfigDir = "", ""
+			if err := orchestrate.Bind(ctx, srcOnly, src, dst); err != nil {
 				return fail(ExitFailed, "%v", err)
+			}
+			if err := orchestrate.Bind(ctx, dstOnly, src, dst); err != nil {
+				fmt.Fprintf(a.stderr, "warning: %v\nwarning: carrying on without it: session files this job installed under %s cannot be checked or removed\n", err, p.Options.DestConfigDir)
 			}
 
 			if deleteFiles {
