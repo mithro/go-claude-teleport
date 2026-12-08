@@ -96,6 +96,24 @@ func TestConfirmClaudeFailsAtOnceWhenThePlaceholderWasRejected(t *testing.T) {
 	}
 }
 
+// A live session is never "rejected": the rejection line of an earlier
+// state of the pane (or a screen that happens to read like one) does not
+// fail a confirm whose Claude registered.
+func TestConfirmClaudeIgnoresARejectionWhenTheSessionIsLive(t *testing.T) {
+	p := testPaths(t)
+	proc := fakeProcRoot(t, [][4]string{{"100", "1", "bash", "bash\x00"}, {"5150", "100", "claude", "claude\x00--resume\x00" + sid + "\x00"}})
+	f := &tmuxx.Fake{Replies: map[string][]string{`capture-pane -epJ -S - -t "%7"`: {
+		"$  'claude-teleport' 'placeholder' '--resume' '" + sid + "' '--now'",
+		"claude-teleport: unknown flag: --export-config-dir", "> "}}}
+	l := NewLocal(p, "x", LocalOptions{ProcRoot: proc, Tmux: fakeDialer(f), Sleep: func(time.Duration) {}})
+	ref := &session.TmuxRef{SocketPath: "/s", Session: "work", WindowID: "@1", PaneID: "%7"}
+	writeRegistry(t, p, 5150, "idle", "work:@1.%7")
+	reg, err := l.ConfirmClaude(context.Background(), ref, session.ID(sid), 5*time.Second, false)
+	if err != nil || reg == nil || reg.PID != 5150 {
+		t.Fatalf("reg = %+v, err = %v", reg, err)
+	}
+}
+
 // growingCapture answers ConfirmClaude's repeated `capture-pane` calls with
 // pane content that only grows, appending extraLines starting from
 // appendFrom (a 1-based call count) — a stand-in for a real tmux pane

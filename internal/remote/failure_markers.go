@@ -33,14 +33,12 @@ func HasFailureMarker(text string) (string, bool) {
 // once typed: tmuxx.TypeCommand quotes every word.
 const placeholderEcho = "'claude-teleport' 'placeholder'"
 
-// placeholderFlagErrors are what an OLDER claude-teleport on the pane's
-// PATH prints (and exits 2) when the placeholder command line carries a
-// flag it does not have. The pane's claude-teleport is found through that
-// pane's PATH and need not be the helper whose version was checked.
-var placeholderFlagErrors = []string{
-	"unknown flag: --export-config-dir",
-	"unknown flag: --config-dir",
-}
+// placeholderRejection opens the one line an OLDER claude-teleport on
+// the pane's PATH prints (and exits 2) when the placeholder command line
+// carries a flag it does not have. The pane's claude-teleport is found
+// through that pane's PATH and need not be the helper whose version was
+// checked.
+const placeholderRejection = "claude-teleport: unknown flag:"
 
 // PlaceholderRejectedMarker is in the ConfirmClaude error raised for it;
 // internal/cli matches on it so the hint does not send the reader looking
@@ -49,27 +47,43 @@ const PlaceholderRejectedMarker = "rejected the command typed into it"
 
 // PlaceholderRejected reports whether the LAST placeholder command typed
 // into the pane was rejected by the claude-teleport installed there, and
-// with which message. Nothing starts in that case, so waiting out the
-// start timeout cannot help.
+// with which message ("unknown flag: --x"). Nothing starts in that case,
+// so waiting out the start timeout cannot help.
+//
+// The same words appear in panes where nothing was rejected: the
+// placeholder prints the source pane's saved output, and a resumed Claude
+// shows its conversation, either of which may be about this very error.
+// So only one line counts — the line DIRECTLY after the echoed command,
+// and only when it begins with the message: the rejection is the first
+// and only thing a rejecting claude-teleport prints. The caller must also
+// have found no live session (ConfirmClaude checks the registry first).
+//
+// Escape sequences are removed before matching: the capture keeps them,
+// and a shell with syntax highlighting (fish, zsh) colours the words of
+// the echoed command separately.
 //
 // Unlike the Claude failure markers this looks at the whole capture, not
 // only at output newer than the confirm's baseline: the rejection is
 // printed within milliseconds of the keystroke and is usually already on
-// screen at the first capture. It is tied to the last time the command
-// was typed instead, so an earlier attempt's rejection further up the
-// scrollback (before claude-teleport was upgraded there) is not read as
-// this one's.
+// screen at the first capture. Tying it to the last typed command keeps
+// an earlier attempt's rejection, further up the scrollback, from being
+// read as this one's.
 func PlaceholderRejected(text string) (string, bool) {
+	text = paneEscapes.ReplaceAllString(text, "")
 	i := strings.LastIndex(text, placeholderEcho)
 	if i < 0 {
 		return "", false
 	}
-	for _, m := range placeholderFlagErrors {
-		if strings.Contains(text[i:], m) {
-			return m, true
-		}
+	_, after, typed := strings.Cut(text[i:], "\n")
+	if !typed {
+		return "", false
 	}
-	return "", false
+	line, _, _ := strings.Cut(after, "\n")
+	line = strings.TrimRight(line, " \r")
+	if !strings.HasPrefix(line, placeholderRejection) {
+		return "", false
+	}
+	return strings.TrimPrefix(line, "claude-teleport: "), true
 }
 
 // TrustPromptMarkers are the phrases of Claude Code's first-run trust

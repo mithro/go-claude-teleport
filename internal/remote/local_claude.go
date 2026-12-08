@@ -141,15 +141,13 @@ func (l *Local) ConfirmClaude(ctx context.Context, ref *session.TmuxRef, id sess
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		rejected := ""
 		if ref != nil {
 			text, err := tmuxx.Capture(ctx, t, ref.PaneID)
 			if err != nil {
 				return nil, &Error{Code: "internal", Message: err.Error()}
 			}
-			if m, hit := PlaceholderRejected(string(text)); hit {
-				return nil, &Error{Code: "conflict", Message: fmt.Sprintf("the claude-teleport found on PATH in pane %s on %s %s (%q): it is an older version than this one (%s). Install the same version on %s, then run claude-teleport continue %s",
-					tmuxx.RefString(ref), l.Hostname, PlaceholderRejectedMarker, m, version.Version, l.Hostname, id)}
-			}
+			rejected, _ = PlaceholderRejected(string(text))
 			if !haveMarkerBaseline {
 				markerBaseline, haveMarkerBaseline = text, true
 			} else {
@@ -165,6 +163,12 @@ func (l *Local) ConfirmClaude(ctx context.Context, ref *session.TmuxRef, id sess
 		reg, ok, err := l.ClaudeStatus(ctx, id)
 		if err != nil {
 			return nil, err
+		}
+		// Only when no Claude is running the session: a pane whose Claude
+		// did start is never "rejected", whatever its screen says.
+		if !ok && rejected != "" {
+			return nil, &Error{Code: "conflict", Message: fmt.Sprintf("the claude-teleport found on PATH in pane %s on %s %s (%q): it is an older version than this one (%s). Install the same version on %s, then run claude-teleport continue %s",
+				tmuxx.RefString(ref), l.Hostname, PlaceholderRejectedMarker, rejected, version.Version, l.Hostname, id)}
 		}
 		switch {
 		case !ok:

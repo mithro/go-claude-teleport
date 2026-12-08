@@ -70,19 +70,26 @@ func TestHasTrustPrompt(t *testing.T) {
 }
 
 // An older claude-teleport on the pane's PATH rejects a flag of the
-// placeholder command line. Only the LAST typed command counts.
+// placeholder command line. Only the line directly after the LAST typed
+// command counts, and only when it begins with the message.
 func TestPlaceholderRejected(t *testing.T) {
 	typed := "$  'claude-teleport' 'placeholder' '--resume' 'x' '--config-dir' '/home/b/.claude' '--export-config-dir' '--now'\n"
+	// fish and zsh colour each word of the command line.
+	coloured := "$  \x1b[32m'claude-teleport'\x1b[m \x1b[33m'placeholder'\x1b[m \x1b[36m'--resume'\x1b[m 'x'\x1b[K\n"
 	rejected := "claude-teleport: unknown flag: --export-config-dir\n$ "
 	for _, c := range []struct {
 		name, text, want string
 	}{
 		{"rejected", typed + rejected, "unknown flag: --export-config-dir"},
+		{"rejected, in colour", coloured + "\x1b[31mclaude-teleport: unknown flag: --export-config-dir\x1b[m  \n$ ", "unknown flag: --export-config-dir"},
 		{"an old one rejects --config-dir itself", typed + "claude-teleport: unknown flag: --config-dir\n", "unknown flag: --config-dir"},
 		{"just typed, nothing printed yet", typed, ""},
 		{"started fine", typed + "fakeclaude 2.1 session x\n> ", ""},
 		{"an earlier attempt was rejected, this one was not", typed + rejected + typed + "╭ Welcome ╮\n> ", ""},
 		{"the words alone, no typed command", "a transcript that says unknown flag: --export-config-dir\n", ""},
+		{"the placeholder's saved output is about this error", typed + "$ make test\n" + rejected + "[session teleported]\n", ""},
+		{"a resumed Claude's conversation quotes it", typed + "╭ Welcome ╮\n> why does it say\n  claude-teleport: unknown flag: --export-config-dir\n", ""},
+		{"the phrase later in the first line", typed + "error was claude-teleport: unknown flag: --export-config-dir\n", ""},
 	} {
 		got, ok := PlaceholderRejected(c.text)
 		if got != c.want || ok != (c.want != "") {
