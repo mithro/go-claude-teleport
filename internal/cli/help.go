@@ -20,7 +20,8 @@ Usage:
   claude-teleport list [--host <host>]      sessions here, or on <host> (running/suspended/idle)
   claude-teleport compare-config <host> [--session <session>]
   claude-teleport doctor [<host>]           local (and remote) prerequisites
-  claude-teleport placeholder --resume <sid> [--saved-output F] [--now] [--teleported-to H]
+  claude-teleport placeholder --resume <sid> [--config-dir DIR [--export-config-dir]]
+                              [--saved-output F] [--now] [--teleported-to H]
   claude-teleport version
 
 --teleport-to/--teleport-from are the canonical spellings; --to/--from are
@@ -44,6 +45,7 @@ Profiles (claude-profile, or any CLAUDE_CONFIG_DIR): the destination config
 dir is --dest-profile/--dest-config-dir if given, else where the session
 already is on the destination, else the profile with the same name as the
 source's, else ~/.claude. The plan prints the choice and why.
+compare-config compares against the same choice and names it.
 
 Options:
   --via HOST              jump host(s), repeatable, outermost first; composes with ProxyJump

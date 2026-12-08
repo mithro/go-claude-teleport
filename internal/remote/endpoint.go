@@ -62,7 +62,9 @@ type Endpoint interface {
 	// host when their current content still matches the manifest hash
 	// (spec §7.4/abandon --delete-destination-files); see
 	// transfer.UninstallIDs for the containment and hash-check semantics.
-	DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int) ([]string, error)
+	// moved is nil unless the job followed its session to another config
+	// dir on this host after installing it (transfer.Moved).
+	DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int, moved *transfer.Moved) ([]string, error)
 	// RemoveJob removes jobs/<jobID>/ (manifest.json, extras.json, ...)
 	// entirely — unlike Cleanup, which only removes staging. Ruling
 	// R-P3-23i: this exists so inspect --host's throwaway job dir does

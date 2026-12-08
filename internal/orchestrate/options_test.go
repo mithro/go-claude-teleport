@@ -16,12 +16,12 @@ import (
 const sid = "3f2a9c1e-7b4d-4e8a-9c6f-1d2e3f4a5b6c"
 
 func TestPlaceholderArgv(t *testing.T) {
-	got := PlaceholderArgv(session.ID(sid), "/home/bob/.local/share/claude-teleport/jobs/"+sid+"/capture.txt", true, "", "", "")
+	got := PlaceholderArgv(session.ID(sid), "/home/bob/.local/share/claude-teleport/jobs/"+sid+"/capture.txt", true, "", "", PaneConfig{})
 	want := []string{"claude-teleport", "placeholder", "--resume", sid, "--saved-output", "/home/bob/.local/share/claude-teleport/jobs/" + sid + "/capture.txt", "--now"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("(-want +got):\n%s", diff)
 	}
-	got = PlaceholderArgv(session.ID(sid), "", false, "big-storage.example", "2026-08-27T10:00:00Z", "")
+	got = PlaceholderArgv(session.ID(sid), "", false, "big-storage.example", "2026-08-27T10:00:00Z", PaneConfig{})
 	want = []string{"claude-teleport", "placeholder", "--resume", sid, "--teleported-to", "big-storage.example", "--teleported-at", "2026-08-27T10:00:00Z"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("(-want +got):\n%s", diff)
@@ -29,10 +29,10 @@ func TestPlaceholderArgv(t *testing.T) {
 }
 
 func TestSuspendArgvPrefersClaudeResume(t *testing.T) {
-	if got := SuspendArgv(session.ID(sid), "/c.txt", true, ""); got[0] != "claude-resume" || got[1] != sid || got[3] != "/c.txt" {
+	if got := SuspendArgv(session.ID(sid), "/c.txt", true, PaneConfig{}); got[0] != "claude-resume" || got[1] != sid || got[3] != "/c.txt" {
 		t.Errorf("claude-resume argv = %v", got)
 	}
-	if got := SuspendArgv(session.ID(sid), "/c.txt", false, ""); got[0] != "claude-teleport" || got[1] != "placeholder" || got[len(got)-1] == "--now" {
+	if got := SuspendArgv(session.ID(sid), "/c.txt", false, PaneConfig{}); got[0] != "claude-teleport" || got[1] != "placeholder" || got[len(got)-1] == "--now" {
 		t.Errorf("placeholder argv = %v", got)
 	}
 }
