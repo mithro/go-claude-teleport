@@ -240,31 +240,54 @@ remote one through the helper. That list is used as it is:
   found again by `continue` and `abandon`;
 - a profile claude-profile leaves out (`ignore_profiles`, or a directory
   whose name it does not accept, such as `~/.claude-work.bak`) is not
-  searched and not offered. Naming its **directory** still works —
-  `--config-dir DIR` on this machine, `--dest-config-dir DIR` for the
-  other — provided it is `~/.claude` or a `~/.claude-NAME` that Claude
-  Code has used: hiding a profile says what to look through, not that the
-  directory stopped being a Claude config dir. Such a directory has no
-  profile name, so it is not matched with a same-named profile on the
-  other machine, and `--dest-profile` cannot name it;
+  searched and not offered. That includes `~/.claude` itself
+  (`ignore_profiles: ["default"]`): a machine that was not told which
+  config dir to use — no `--config-dir`, no `CLAUDE_CONFIG_DIR`; the
+  remote helper always — does not look there for a session, and a
+  teleport that would otherwise fall back to it as the destination's
+  default is refused with the profiles to choose from. Naming a hidden
+  **directory** still works: `--config-dir DIR` on this machine takes any
+  directory as given, and `--dest-config-dir DIR` reaches one on the
+  other machine provided it is `~/.claude` or a `~/.claude-NAME` that
+  Claude Code has used — hiding a profile says what to look through, not
+  that the directory stopped being a Claude config dir. (Not where
+  `claude` on the destination is claude-profile's launcher: see below.)
+  Such a directory has no profile name, so it is not matched with a
+  same-named profile on the other machine, and `--dest-profile` cannot
+  name it;
+- a listed directory outside the `~/.claude-NAME` pattern is believed
+  only if it is an existing directory of its own: not `/`, not the home
+  directory or one that contains it, not `~/.claude` under another name
+  or inside it (what claude-profile marks `reserved`), and not inside
+  another profile's directory. claude-profile does not check
+  `extra_profiles`, and this list decides where the other machine may
+  have session files written. An entry that fails is left out and named
+  in the warning described below;
 - `~/.claude` is also listed when it does not exist yet (claude-profile
   lists only what exists): a Claude started without `CLAUDE_CONFIG_DIR`
   would create it.
 
-The tool is asked at most once per run, and only by a command that needs
-the list. It is given 10 seconds, no input and a minimal environment
-(`HOME`, `PATH`, `USER`, `LOGNAME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`):
-nothing of a Claude session the teleport may be running inside.
+The tool is asked at most once per process, and only by a command that
+needs the list. One teleport is up to three processes — the command you
+type, the detached runner it starts, and the helper on the other machine
+— and each asks for itself. It is given 10 seconds (it and anything it
+started are then killed), no input and a minimal environment (`HOME`,
+`PATH`, `USER`, `LOGNAME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`): nothing
+of a Claude session the teleport may be running inside.
 
 Without claude-profile, the profiles are `~/.claude` and every
 `~/.claude-NAME` that holds a `.claude.json` or `.credentials.json`. The
 same list is the fallback when claude-profile is installed but cannot be
 used — it exits non-zero (too old to have `list --json`, or its own
 `config.json` is refused), does not answer in time, or prints something
-else than the expected JSON. That never fails a teleport. It is reported
-once: as a `warning:` line on the machine where it happened, as a
-`profile source` row marked `WARNING` in `claude-teleport doctor` there,
-and inside the refusal when the other machine turns down a config dir it
+else than the expected JSON. That never fails a teleport. Each process
+reports it once, the first time it needs the list (so `list` and
+`inspect` say it too, and the runner's copy is in the job's log): as a
+`warning:` line for this machine and a `remote HOST: warning:` line for
+the other one, whose helper's messages are relayed; as a `profile source`
+row (`remote profile source` for the other machine in `doctor HOST`) with
+the status `warn`, which does not fail `claude-teleport doctor`; and
+inside the refusal when the other machine turns down a config dir it
 would have known with the list.
 
 The destination config dir is chosen in this order, and the plan prints
@@ -284,13 +307,22 @@ pane (`claude-teleport placeholder --resume <id> --config-dir DIR`, which
 starts Claude with `CLAUDE_CONFIG_DIR` set accordingly) and the wait for
 the resumed Claude to register.
 
-Where `claude` on the destination is claude-profile's launcher, `~/.claude`
-is reserved for Claude Desktop and a session put there could never be
-resumed, so preflight refuses that choice and lists the profiles to pick
-from. A profile or config dir the destination does not have is refused
-too: nothing is created there. (With `--from`, the destination is this
-machine and the directory you name is taken at your word, provided it
-exists.)
+Where `claude` on the destination is claude-profile's launcher, the
+launcher decides what can be resumed, and preflight refuses what it would
+refuse, listing the profiles that do work:
+
+- `~/.claude`, and any profile claude-profile marks `reserved` (the same
+  directory under another name, such as a profile `~/.claude` is a
+  symlink to, or one inside it): the launcher keeps these for Claude
+  Desktop and starts nothing in them, under any name;
+- a directory that is not a profile in the launcher's own list — one it
+  hides, named with `--dest-config-dir`: it looks a session up in its own
+  profiles only.
+
+A profile or config dir the destination does not have is refused too:
+nothing is created there. (With `--from`, the destination is this machine
+and the directory you name is taken at your word, provided it exists and
+the rules above allow it.)
 
 A directory reachable under two names — `~/.claude` as a symlink to a
 profile directory — keeps both names, and a session in it counts once.
@@ -562,21 +594,17 @@ here with `--from <host>` to inspect it locally).
   environment sets one, so that the other side cannot choose an arbitrary
   place to write session files. A local directory outside those rules can
   be named with `--config-dir`.
-- **A remote claude-profile that cannot be asked is only visible there.**
-  The remote helper falls back to the naming pattern and its warning is
-  not relayed: `claude-teleport doctor <host>` shows the profiles the
-  host reported but not why an expected one is missing. Run
-  `claude-teleport doctor` on that host. The helper's environment is a
-  non-interactive ssh login's, so an `XDG_CONFIG_HOME` set only in an
-  interactive shell is not seen by the claude-profile it asks.
-- **The profile list is read once per run.** A profile created or hidden
-  while a teleport is running is seen by the next command.
-- **Reserved profiles are told by directory.** claude-profile marks as
-  reserved any profile whose directory is `~/.claude` under another name
-  (`reserved` in its list). claude-teleport refuses the path `~/.claude`
-  on a host whose `claude` is claude-profile but does not read that
-  flag, so a profile that reaches `~/.claude` through a symlink at
-  another path is not recognised as reserved at preflight.
+- **The remote helper asks claude-profile in its own environment.** That
+  is a non-interactive ssh login's, so an `XDG_CONFIG_HOME` set only in
+  an interactive shell is not seen by the claude-profile it asks, and the
+  list can differ from what `claude-profile list` prints in a terminal
+  there. When it cannot be asked at all, the warning is relayed
+  (`remote HOST: warning: …`) and `claude-teleport doctor HOST` shows it.
+- **The profile list is read once per process.** A profile created or
+  hidden while a teleport is running is seen by the next command. A
+  claude-profile that cannot be asked is reported by each process that
+  needs the list: the command, its detached runner (in the job's log)
+  and the remote helper may each say it once.
 - **`-p` (print) session confirmation is best-effort.** Non-interactive
   runs are confirmed via the registry's `status` turning `busy` after a
   turn rather than a prompt actually being reached on screen.

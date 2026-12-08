@@ -133,7 +133,7 @@ func (a *app) rootCmd() *cobra.Command {
 	f.StringArrayVarP(&tf.SSHOptions, "option", "o", nil, "ssh option KEY=VALUE")
 	f.StringVar(&tf.DestPath, "dest-path", "", "destination cwd")
 	f.StringVar(&tf.DestProfile, "dest-profile", "", "destination profile, as claude-profile names it there (~/.claude-NAME or one of its extra_profiles; \"default\" is ~/.claude)")
-	f.StringVar(&tf.DestConfigDir, "dest-config-dir", "", "destination Claude config dir (an existing one; also reaches a profile claude-profile hides)")
+	f.StringVar(&tf.DestConfigDir, "dest-config-dir", "", "destination Claude config dir (an existing one; also reaches a profile claude-profile hides, unless claude there is claude-profile)")
 	f.StringArrayVar(&tf.Maps, "map", nil, "path prefix rewrite SRC=DST")
 	f.StringVar(&tf.State, "state", "auto", "destination end state")
 	f.BoolVar(&tf.AllowDrift, "allow-config-drift", false, "downgrade blocking drift to warnings")

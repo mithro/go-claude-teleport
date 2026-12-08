@@ -47,7 +47,9 @@ source's, else ~/.claude. The plan prints the choice and why.
 A machine that has claude-profile is asked for its profiles
 (claude-profile list --json), so a profile outside ~/.claude-NAME counts
 and one it hides is not searched or offered; without it, or when it cannot
-be asked (doctor says so), profiles are ~/.claude and ~/.claude-NAME.
+be asked (a warning says so, and doctor), profiles are ~/.claude and
+~/.claude-NAME. Where claude on the destination is claude-profile, only a
+profile it lists and does not reserve for Claude Desktop can be chosen.
 
 Options:
   --via HOST              jump host(s), repeatable, outermost first; composes with ProxyJump
@@ -58,7 +60,8 @@ Options:
                           (as claude-profile list names it there;
                           "default" is ~/.claude)
   --dest-config-dir DIR   the same, naming the destination config dir itself
-                          (also reaches a profile claude-profile hides)
+                          (also reaches a profile claude-profile hides,
+                          unless claude there is claude-profile)
   --state auto|running|suspended|idle
                           destination end state; auto preserves the source state
   --allow-config-drift    turn blocking configuration drift into warnings
