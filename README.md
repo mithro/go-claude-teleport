@@ -154,6 +154,7 @@ lives in a profile. `--config-dir DIR` restricts the search to one.
 | `--map SRC=DST` | extra absolute path prefix rewrite, repeatable |
 | `--dest-profile NAME` | put the session in the destination's profile NAME, as `claude-profile list` names it there (`~/.claude-NAME`, or a directory its `extra_profiles` gives that name; `default` is `~/.claude`) |
 | `--dest-config-dir DIR` | the same, naming the destination config dir itself (absolute; must already be a config dir there: a profile, or `~/.claude`, or a `~/.claude-NAME` Claude Code has used) |
+| `--source-config-dir DIR` | with `--from` only: the config dir on the source host the session is in (absolute; must already be a config dir there). Needed only for one the source does not search by itself, such as a `~/.claude` its claude-profile hides. With `--to` the source is this machine: use `--config-dir` |
 | `--state auto\|running\|suspended\|idle` | destination end state; `auto` (default) preserves the source state |
 | `--allow-config-drift` | turn blocking configuration drift into warnings |
 | `--force` | allow non-fast-forward replacement of an existing copy of *this* session |
@@ -245,24 +246,36 @@ remote one through the helper. That list is used as it is:
   config dir to use — no `--config-dir`, no `CLAUDE_CONFIG_DIR`; the
   remote helper always — does not look there for a session, and a
   teleport that would otherwise fall back to it as the destination's
-  default is refused with the profiles to choose from. Naming a hidden
-  **directory** still works: `--config-dir DIR` on this machine takes any
-  directory as given, and `--dest-config-dir DIR` reaches one on the
-  other machine provided it is `~/.claude` or a `~/.claude-NAME` that
-  Claude Code has used — hiding a profile says what to look through, not
-  that the directory stopped being a Claude config dir. (Not where
-  `claude` on the destination is claude-profile's launcher: see below.)
+  default is refused with the profiles to choose from. A search that
+  finds nothing says that `~/.claude` was not searched and how to name
+  it. Two things do look there. A command run from **inside** the session
+  (it takes the session from `CLAUDE_CODE_SESSION_ID` or its tmux pane)
+  searches its own config dir, hidden or not: that is where it is
+  running. And the check for an existing copy on the destination (step 2
+  below) sees one in a hidden `~/.claude`, since a plain `claude
+  --resume` there would find it. Naming a hidden **directory** still
+  works: `--config-dir DIR` on this machine takes any directory as given,
+  and `--dest-config-dir DIR` (or, for the source of a `--from`,
+  `--source-config-dir DIR`) reaches one on the other machine provided it
+  is `~/.claude` or a `~/.claude-NAME` that Claude Code has used — hiding
+  a profile says what to look through, not that the directory stopped
+  being a Claude config dir. (Not where `claude` on the destination is
+  claude-profile's launcher: see below.)
   Such a directory has no profile name, so it is not matched with a
   same-named profile on the other machine, and `--dest-profile` cannot
   name it;
 - a listed directory outside the `~/.claude-NAME` pattern is believed
   only if it is an existing directory of its own: not `/`, not the home
   directory or one that contains it, not `~/.claude` under another name
-  or inside it (what claude-profile marks `reserved`), and not inside
-  another profile's directory. claude-profile does not check
-  `extra_profiles`, and this list decides where the other machine may
-  have session files written. An entry that fails is left out and named
-  in the warning described below;
+  or inside it (what claude-profile marks `reserved`), and not nested
+  with another profile's directory: of two such directories one inside
+  the other, the outer one is kept and the inner one left out, whatever
+  they are called (a `~/.claude-NAME` is always the one kept). A
+  `~/.claude-NAME` is believed as listed unless it leads, through a
+  symlink, to `/`, the home directory or a parent of it. claude-profile
+  does not check `extra_profiles`, and this list decides where the other
+  machine may have session files written. An entry that fails is left
+  out and named in the warning described below;
 - `~/.claude` is also listed when it does not exist yet (claude-profile
   lists only what exists): a Claude started without `CLAUDE_CONFIG_DIR`
   would create it.
@@ -271,9 +284,10 @@ The tool is asked at most once per process, and only by a command that
 needs the list. One teleport is up to three processes — the command you
 type, the detached runner it starts, and the helper on the other machine
 — and each asks for itself. It is given 10 seconds (it and anything it
-started are then killed), no input and a minimal environment (`HOME`,
-`PATH`, `USER`, `LOGNAME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`): nothing
-of a Claude session the teleport may be running inside.
+started are then killed, as they are when the command is interrupted),
+no input and a minimal environment (`HOME`, `PATH`, `USER`, `LOGNAME`,
+`XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`): nothing of a Claude session the
+teleport may be running inside.
 
 Without claude-profile, the profiles are `~/.claude` and every
 `~/.claude-NAME` that holds a `.claude.json` or `.credentials.json`. The
@@ -294,7 +308,9 @@ The destination config dir is chosen in this order, and the plan prints
 the choice and the reason (`config SRC -> DST`):
 
 1. `--dest-profile NAME` or `--dest-config-dir DIR` (with `--from`:
-   `--config-dir DIR`, since this machine is the destination);
+   `--config-dir DIR`, since this machine is the destination; the other
+   machine is then the source, and `--source-config-dir DIR` says which
+   of its config dirs the session is in, when it has to be said);
 2. wherever the session **already is** on the destination — a second copy
    in another config dir would fork it. If it is in several, the teleport
    is refused and asks which;

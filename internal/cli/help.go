@@ -62,6 +62,9 @@ Options:
   --dest-config-dir DIR   the same, naming the destination config dir itself
                           (also reaches a profile claude-profile hides,
                           unless claude there is claude-profile)
+  --source-config-dir DIR with --from: the config dir on the source host
+                          the session is in (for one it does not search
+                          by itself: a ~/.claude claude-profile hides)
   --state auto|running|suspended|idle
                           destination end state; auto preserves the source state
   --allow-config-drift    turn blocking configuration drift into warnings
