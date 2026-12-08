@@ -380,7 +380,14 @@ func TestNewClientFindsRemoteExeUnderHomeLocalBinWhenPATHLacksIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
-	remoteEnv := []string{"HOME=" + remoteHome, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + noTmux}
+	// PATH must be hermetic, as in the negative case below: with
+	// /usr/bin:/bin a claude-teleport installed from the .deb (it lands in
+	// /usr/bin) was found on PATH, so the fallback under test never ran —
+	// and the test failed outright once that installed binary spoke an
+	// older protocol than this build. /bin/sh is started by absolute path,
+	// so an empty PATH costs the fixture nothing.
+	emptyPath := t.TempDir()
+	remoteEnv := []string{"HOME=" + remoteHome, "PATH=" + emptyPath, "TMUX_TMPDIR=" + noTmux}
 
 	sc := dialOverRealShellFixture(t, remoteEnv)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
