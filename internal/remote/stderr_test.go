@@ -39,6 +39,40 @@ func TestStderrTailKeepsTheEndAndSaysWhatIsMissing(t *testing.T) {
 	}
 }
 
+// A cut that falls exactly between two lines leaves only whole lines: none
+// of them is to be dropped as if it were half of one.
+func TestStderrTailCutOnALineBoundaryKeepsEveryWholeLine(t *testing.T) {
+	var in strings.Builder
+	for i := 0; i < 1000; i++ {
+		in.WriteString("a line of noise\n") // 16 bytes
+	}
+	for _, r := range []io.Reader{strings.NewReader(in.String()), iotest.OneByteReader(strings.NewReader(in.String()))} {
+		tail := drainStderr(r, 32) // exactly two lines
+		tail.Wait()
+		want := "[the first " + strconv.Itoa(in.Len()-32) + " bytes of the remote stderr are not shown] a line of noise\na line of noise"
+		if got := tail.String(); got != want {
+			t.Errorf("String = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestClipLine(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"short", 10, "short"},
+		{"exactly10!", 10, "exactly10!"},
+		{"longer than ten", 10, "longer tha [cut]"},
+		{"abcédef", 4, "abc [cut]"}, // never half of the two-byte é
+	} {
+		if got := clipLine(tc.in, tc.n); got != tc.want {
+			t.Errorf("clipLine(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
+	}
+}
+
 func TestStderrTailOneLongLineIsKeptCut(t *testing.T) {
 	tail := drainStderr(strings.NewReader(strings.Repeat("x", 100)+"END"), 10)
 	tail.Wait()
