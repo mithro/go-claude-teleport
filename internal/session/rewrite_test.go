@@ -3,6 +3,8 @@ package session
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -283,11 +285,162 @@ func TestRewriteJSONKeepsFormatting(t *testing.T) {
 	if err != nil || out.String() != want || st.Rewritten != 1 {
 		t.Errorf("changed document:\n got  %q\n want %q\n %+v %v", out.String(), want, st, err)
 	}
-	for _, bad := range []string{"", "  ", `{"a":1} x`, `{"a":"/home/alice"}{}`} {
+	// Not one JSON document: an error and no output. That includes junk
+	// starting with "}" or "]" after a complete value, which the
+	// decode/re-encode implementation silently dropped.
+	for _, bad := range []string{"", "  ", `{"a":1} x`, `{"a":"/home/alice"}{}`, `{"a":"/home/alice"}}`, `["/home/alice"]]`, `{"a":"/a"}} garbage`} {
 		out.Reset()
 		if _, err := RewriteJSON(strings.NewReader(bad), &out, aliceToBob); err == nil || out.Len() != 0 {
 			t.Errorf("%q: err=%v out=%q, want an error and no output", bad, err, out.String())
 		}
+	}
+}
+
+// Strings that are not clean UTF-8 — a raw invalid byte, or a lone
+// surrogate escape. Untouched, they keep their exact bytes (decode and
+// re-encode would have turned both into U+FFFD); inside a string that IS
+// rewritten they are coerced as before, and the result still decodes to
+// what the reference implementation gives.
+func TestRewriteInvalidUTF8AndLoneSurrogate(t *testing.T) {
+	rawFF := string([]byte{0xff})
+	loneSurrogate := `\` + `ud800` // the six bytes of a JSON escape, never a decoded rune
+
+	untouched := `{"a":"x` + rawFF + ` /elsewhere/p","b":"` + loneSurrogate + ` /elsewhere/q","c":"` + rawFF + loneSurrogate + `"}`
+	got, st := rewriteLine(t, untouched, aliceToBob)
+	if got != untouched || st.Rewritten != 0 || st.Unparseable != 0 {
+		t.Errorf("untouched strings changed:\n got  %q\n want %q\n stats %+v", got, untouched, st)
+	}
+
+	keep := `"keep":"` + rawFF + ` ` + loneSurrogate + ` /elsewhere"`
+	in := `{"z":"` + rawFF + ` /home/alice/p",` + keep + `,"a":"` + loneSurrogate + ` /home/alice/q"}`
+	got, st = rewriteLine(t, in, aliceToBob)
+	if st.Rewritten != 1 || st.Unparseable != 0 {
+		t.Errorf("stats %+v", st)
+	}
+	if !strings.Contains(got, keep) {
+		t.Errorf("the untouched string beside the rewritten ones lost its bytes:\n got %q", got)
+	}
+	if !strings.HasPrefix(got, `{"z":"`) || !strings.Contains(got, `,"a":"`) || !strings.HasSuffix(got, ` /home/bob/q"}`) {
+		t.Errorf("structure or key order changed: %q", got)
+	}
+	gotV, err := decodeOne([]byte(got))
+	if err != nil {
+		t.Fatalf("output is not JSON: %v: %q", err, got)
+	}
+	inV, err := decodeOne([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := referenceRewrite(inV, aliceToBob); !reflect.DeepEqual(gotV, want) {
+		t.Errorf("decoded output differs from the reference:\n got  %#v\n want %#v", gotV, want)
+	}
+	replacement := string(rune(0xFFFD)) // what a decoder makes of either
+	if v := gotV.(map[string]any); v["z"] != replacement+" /home/bob/p" || v["a"] != replacement+" /home/bob/q" {
+		t.Errorf("rewritten strings decode to %q and %q", v["z"], v["a"])
+	}
+}
+
+// A record far longer than the 1 MiB read buffer is still one record: it
+// is rewritten at both ends and everything between is copied through.
+func TestRewriteJSONLLineLongerThanReadBuffer(t *testing.T) {
+	filler := strings.Repeat(`{"k":"0123456789 abcdefghij","n":[1.0,2e3]},`, 80_000) // ~3.4 MiB
+	long := `{"first":"/home/alice/a","items":[` + filler + `{"k":"/home/alice/b"}],"last":"/home/alice/c"}`
+	if len(long) < 3<<20 {
+		t.Fatalf("fixture is only %d bytes", len(long))
+	}
+	in := `{"before":"/home/alice"}` + "\n" + long + "\n" + `{"after":"/home/alice"}` + "\n"
+	var out bytes.Buffer
+	st, err := RewriteJSONL(strings.NewReader(in), &out, aliceToBob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Records != 3 || st.Rewritten != 3 || st.Unparseable != 0 {
+		t.Errorf("stats %+v", st)
+	}
+	if want := strings.ReplaceAll(in, "/home/alice", "/home/bob"); out.String() != want {
+		t.Errorf("long line was not rewritten faithfully (got %d bytes, want %d)", out.Len(), len(want))
+	}
+	// And untouched, it is byte-identical.
+	out.Reset()
+	if _, err := RewriteJSONL(strings.NewReader(in), &out, NewPathMap(Mapping{"/home/nobody", "/home/bob"})); err != nil || out.String() != in {
+		t.Errorf("unmatched long line is not byte-identical (err %v)", err)
+	}
+}
+
+// Deep nesting needs no recursion here: strings at every depth are found.
+func TestRewriteDeepNesting(t *testing.T) {
+	const depth = 5000 // encoding/json itself refuses beyond 10000
+	var b strings.Builder
+	for i := 0; i < depth; i++ {
+		if i%2 == 0 {
+			b.WriteString(`["/home/alice/a",`)
+		} else {
+			b.WriteString(`{"/home/alice/k":`)
+		}
+	}
+	b.WriteString(`"/home/alice/innermost"`)
+	for i := depth - 1; i >= 0; i-- {
+		if i%2 == 0 {
+			b.WriteString(`]`)
+		} else {
+			b.WriteString(`}`)
+		}
+	}
+	in := b.String()
+	got, st := rewriteLine(t, in, aliceToBob)
+	if st.Rewritten != 1 || st.Unparseable != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	if want := strings.ReplaceAll(in, "/home/alice", "/home/bob"); got != want {
+		t.Errorf("deeply nested record was not rewritten faithfully")
+	}
+}
+
+// endlessLines yields the same JSONL record until limit bytes are served,
+// counting what was actually read from it.
+type endlessLines struct {
+	line        []byte
+	off         int
+	read, limit int
+}
+
+func (e *endlessLines) Read(p []byte) (int, error) {
+	if e.read >= e.limit {
+		return 0, io.EOF
+	}
+	n := 0
+	for n < len(p) {
+		c := copy(p[n:], e.line[e.off:])
+		n += c
+		e.off = (e.off + c) % len(e.line)
+	}
+	e.read += n
+	return n, nil
+}
+
+type brokenPipe struct{ writes int }
+
+func (b *brokenPipe) Write(p []byte) (int, error) {
+	b.writes++
+	return 0, io.ErrClosedPipe
+}
+
+// When the receiver goes away, RewriteJSONL stops at the first failed
+// write instead of reading (and rewriting) the rest of the input first.
+func TestRewriteJSONLStopsAtFirstWriteError(t *testing.T) {
+	src := &endlessLines{line: []byte(`{"cwd":"/home/alice/p","text":"0123456789"}` + "\n"), limit: 256 << 20}
+	dst := &brokenPipe{}
+	_, err := RewriteJSONL(src, dst, aliceToBob)
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("err = %v, want the write error", err)
+	}
+	// One output buffer (1 MiB) fills before the first real write; allow
+	// generous read-ahead on top, but nothing like the whole input.
+	if src.read > 8<<20 {
+		t.Errorf("read %d bytes of input after the writer failed; want it to stop at once", src.read)
+	}
+	if dst.writes != 1 {
+		t.Errorf("writer was called %d times, want 1", dst.writes)
 	}
 }
 

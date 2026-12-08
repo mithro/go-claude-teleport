@@ -97,11 +97,36 @@ func TestIsSameJSON(t *testing.T) {
 		{"array order matters", `{"path":"/home/bob/x","n":1.50,"l":[2,1]}`, false},
 		{"not JSON", `{"path":`, false},
 		{"empty", ``, false},
+		// Junk after the value must not be read as the clean document, on
+		// either side: "}" and "]" are where a lax check lets it through.
+		{"trailing } junk", `{"path":"/home/bob/x","n":1.50,"l":[1,2]}} garbage`, false},
+		{"trailing ] junk", `{"path":"/home/bob/x","n":1.50,"l":[1,2]}]`, false},
+		{"trailing value", `{"path":"/home/bob/x","n":1.50,"l":[1,2]} {}`, false},
+		{"trailing whitespace only", `{"path":"/home/bob/x","n":1.50,"l":[1,2]}` + " \n\t", true},
 	} {
-		got, err := IsSameJSON(write("other", tc.content), base)
+		other := write("other", tc.content)
+		got, err := IsSameJSON(other, base)
 		if err != nil || got != tc.want {
-			t.Errorf("%s: IsSameJSON = %v, %v; want %v", tc.name, got, err, tc.want)
+			t.Errorf("%s (existing side): IsSameJSON = %v, %v; want %v", tc.name, got, err, tc.want)
 		}
+		got, err = IsSameJSON(base, other)
+		if err != nil || got != tc.want {
+			t.Errorf("%s (incoming side): IsSameJSON = %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+	// The same junk on BOTH sides is still two files that do not parse.
+	arr := write("arr", `[1,2]`)
+	for _, junk := range []string{`[1,2]]`, `[1,2]}`} {
+		if got, err := IsSameJSON(write("junk-a", junk), write("junk-b", junk)); err != nil || got {
+			t.Errorf("%s on both sides: IsSameJSON = %v, %v; want false", junk, got, err)
+		}
+		if got, err := IsSameJSON(write("junk-a", junk), arr); err != nil || got {
+			t.Errorf("%s against [1,2]: IsSameJSON = %v, %v; want false", junk, got, err)
+		}
+	}
+	// Duplicate keys are invisible (the last one wins on decode): accepted.
+	if got, err := IsSameJSON(write("dup", `{"a":1,"a":2}`), write("nodup", `{"a":2}`)); err != nil || !got {
+		t.Errorf("duplicate keys: IsSameJSON = %v, %v; want true", got, err)
 	}
 	if _, err := IsSameJSON(filepath.Join(dir, "missing"), base); err == nil {
 		t.Error("a missing existing file must be an error")
@@ -124,7 +149,7 @@ func TestIsRecordPrefixOfCopyWrittenByReencodingRewrite(t *testing.T) {
 	m := NewPathMap(Mapping{"/home/alice", "/home/bob"})
 	source := []string{
 		`{"type":"user","cwd":"/home/alice/p","sessionId":"s","n":1.50,"big":12345678901234567890}`,
-		`{ "type" : "assistant", "message" : {"content":[{"text":"café <b> \/home\/alice\/q"}]}, "a" : 1e3 }`,
+		`{ "type" : "assistant", "message" : {"content":[{"text":"caf\u00e9 <b> \/home\/alice\/q"}]}, "a" : 1e3 }`,
 		`this line is not json`,
 		`{"snapshot":{"trackedFileBackups":{"/home/alice/p/main.go":{"version":1}}},"isSnapshotUpdate":false}`,
 	}
