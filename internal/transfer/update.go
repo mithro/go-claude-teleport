@@ -3,6 +3,7 @@ package transfer
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -92,24 +93,68 @@ func updateStatus(cache *map[string]installedRecord, dataDir, jobID, stagingDir 
 	return StagedUpdate
 }
 
-// asideSuffix names the place the destination's copy is moved to while it
-// is being replaced.
-const asideSuffix = ".claude-teleport.replaced"
+// errNoExchange says that two names cannot be exchanged in one step here.
+var errNoExchange = errors.New("exchanging two names is not supported")
 
-// beforeReplace, when set, is called with the destination path just before
-// its file is moved aside. Tests use it to change the file at the last
-// moment.
-var beforeReplace func(dst string)
+// renameIfAbsent renames old to new when nothing is at new. Looking first
+// and renaming after is not atomic; it is only used where the kernel offers
+// nothing better, and only to put back something that is not a regular
+// file.
+func renameIfAbsent(old, new string) error {
+	if _, err := os.Lstat(new); err == nil {
+		return &os.LinkError{Op: "rename", Old: old, New: new, Err: os.ErrExist}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(old, new)
+}
+
+// The two names a replacement uses next to the file it replaces.
+//
+// newSuffix holds the newer copy, made ready beside the destination's file
+// so that the two can be exchanged in one step; after the exchange it holds
+// the copy that was displaced, until that has been verified and removed.
+// asideSuffix is used only where the filesystem cannot exchange two names:
+// the destination's copy is moved there while it is judged.
+const (
+	newSuffix   = ".claude-teleport.new"
+	asideSuffix = ".claude-teleport.replaced"
+)
+
+// replaceHook, when set, is called with the destination path at each step
+// of a replacement: "ready" (the newer copy is prepared, nothing has moved
+// yet), "exchanged" (the two have been exchanged, the displaced copy is not
+// verified yet) and, on the fallback path, "aside" (the destination's copy
+// is moved aside and the path is empty). Tests use it to act as the
+// destination's user at exactly that moment.
+var replaceHook func(step, dst string)
+
+// noExchange makes replacePlaced behave as on a filesystem that cannot
+// exchange two names. Tests set it.
+var noExchange bool
+
+func hook(step, dst string) {
+	if replaceHook != nil {
+		replaceHook(step, dst)
+	}
+}
 
 // replacePlaced installs the staged copy of e over the copy this job placed
 // earlier. Every condition is established again here, on the destination —
 // the status that led here is not believed.
 //
-// The destination's copy is moved aside FIRST and judged where nothing can
-// reach it by its path any more: hashing it in place and then renaming over
-// it would lose a write that landed between the two. If it turns out not to
-// be what this job placed, or the placement fails, it is put back; the path
-// is not left empty by a failure.
+// The file is checked in place first, which refuses the ordinary cases
+// without moving anything. That check alone would lose a write that landed
+// between it and the replacement, so the replacement itself is an EXCHANGE
+// (renameat2 RENAME_EXCHANGE): the newer copy is made ready under a name
+// next to the file and the two names are swapped in one step. The path is
+// never missing, and whatever was at it at that instant is now under the
+// other name, where it is verified: only a regular file with the recorded
+// content and mode is removed. Anything else is exchanged back and the
+// install stops, naming the file.
+//
+// Where two names cannot be exchanged (another kernel, some filesystems),
+// replaceByMovingAside does the same with a no-replace placement.
 func (v *validator) replacePlaced(stagingDir string, e Entry) error {
 	if v.gitPaths == nil {
 		v.gitPaths = NewGitPaths(v.m)
@@ -138,59 +183,215 @@ func (v *validator) replacePlaced(stagingDir string, e Entry) error {
 		return err
 	}
 	dst := filepath.Clean(e.Dst)
-	aside := dst + asideSuffix
-	if _, err := os.Lstat(aside); err == nil {
-		return fmt.Errorf("install %s: %s is in the way (left by an interrupted earlier attempt?); look at it, then remove it and run continue again", e.Dst, aside)
+	// Nothing but a regular file is ever displaced: a directory or a
+	// symlink at the path is somebody else's, and is refused where it is.
+	was, err := regularAt(dst)
+	if err != nil {
+		return fmt.Errorf("install %s: %w; refusing to replace it", e.Dst, err)
 	}
-	if beforeReplace != nil {
-		beforeReplace(dst)
+	if !stillAsPlaced(v.installedRec, e, was.sum, was.perm) {
+		return fmt.Errorf("install %s: the destination's copy is not the one this job installed; refusing to replace it", e.Dst)
 	}
-	if err := os.Rename(dst, aside); err != nil {
-		return fmt.Errorf("install %s: %w", e.Dst, err)
-	}
-	// putBack restores the destination's copy without ever overwriting
-	// something that appeared at the path meanwhile: then both are kept,
-	// and the error says where the moved one is.
-	putBack := func(why error) error {
-		if lerr := os.Link(aside, dst); lerr != nil {
-			return fmt.Errorf("%w; the destination's copy could not be put back and is at %s: %v", why, aside, lerr)
+	fresh, aside := dst+newSuffix, dst+asideSuffix
+	for _, name := range []string{fresh, aside} {
+		if _, err := os.Lstat(name); err == nil {
+			return fmt.Errorf("install %s: %s is in the way and is not a copy this job left there; look at it, then move it away and run continue again", e.Dst, name)
 		}
-		os.Remove(aside)
-		return why
 	}
-	st, err := os.Lstat(aside)
-	if err != nil {
-		return putBack(fmt.Errorf("install %s: %w", e.Dst, err))
-	}
-	if !st.Mode().IsRegular() {
-		return putBack(fmt.Errorf("install %s: no longer a regular file; refusing to replace it", e.Dst))
-	}
-	sum, _, err := HashFile(aside)
-	if err != nil {
-		return putBack(fmt.Errorf("install %s: %w", e.Dst, err))
-	}
-	if !stillAsPlaced(v.installedRec, e, sum, st.Mode().Perm()) {
-		return putBack(fmt.Errorf("install %s: the destination's copy is not the one this job installed; refusing to replace it", e.Dst))
-	}
-	// Recorded before the new copy is placed, and at once rather than with
-	// the rest when Install returns: if this process is killed after the
-	// rename, the record must already know the new content, or the file
+	// Recorded before anything moves, and at once rather than with the
+	// rest when Install returns: if this process is killed after the
+	// exchange, the record must already know the new content, or the file
 	// would read as changed on the destination ever after. Until then the
 	// old content may still be the one on disk, hence Prev.
 	rec := recordOf(e)
-	rec.Prev = sum
+	rec.Prev = was.sum
 	if err := appendInstalled(v.p.DataDir, v.jobID, rec); err != nil {
-		return putBack(err)
+		return err
 	}
 	v.installedRec[dst] = rec
-	if err := v.place(stagingDir, e, true); err != nil {
-		if _, lerr := os.Lstat(dst); errors.Is(lerr, os.ErrNotExist) {
-			return putBack(err)
+	if err := prepareCopy(staged, fresh, e); err != nil {
+		return fmt.Errorf("install %s: %w", e.Dst, err)
+	}
+	hook("ready", dst)
+	err = errNoExchange
+	if !noExchange {
+		err = exchange(fresh, dst)
+	}
+	switch {
+	case errors.Is(err, errNoExchange):
+		if err := replaceByMovingAside(e, dst, fresh, aside, was); err != nil {
+			return err
 		}
-		return fmt.Errorf("%w; the destination's previous copy is at %s", err, aside)
+	case err != nil:
+		os.Remove(fresh)
+		return fmt.Errorf("install %s: %w", e.Dst, err)
+	default:
+		hook("exchanged", dst)
+		// fresh now names what the path held at the instant of the swap.
+		if got, err := regularAt(fresh); err != nil || got != was {
+			return exchangeBack(e, dst, fresh)
+		}
+		if err := os.Remove(fresh); err != nil {
+			return fmt.Errorf("install %s: remove the replaced copy %s: %w", e.Dst, fresh, err)
+		}
+	}
+	os.Remove(staged)
+	v.recordPlaced(e, nil)
+	return nil
+}
+
+// fileState is what a replacement compares: content and permission bits.
+type fileState struct {
+	sum  string
+	perm os.FileMode
+}
+
+// regularAt describes the regular file at path, and fails for anything
+// else (nothing there, a directory, a symlink, a device).
+func regularAt(path string) (fileState, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return fileState{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return fileState{}, fmt.Errorf("%s is not a regular file", path)
+	}
+	sum, _, err := HashFile(path)
+	if err != nil {
+		return fileState{}, err
+	}
+	return fileState{sum: sum, perm: st.Mode().Perm()}, nil
+}
+
+// prepareCopy makes the staged newer copy ready at path, next to the file
+// it will replace, with the entry's mode and time. path must not exist: it
+// is created, never overwritten.
+func prepareCopy(staged, path string, e Entry) error {
+	if err := placeNoReplace(staged, path); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, os.FileMode(e.Mode).Perm()); err != nil {
+		os.Remove(path)
+		return err
+	}
+	if !e.ModTime.IsZero() {
+		if err := os.Chtimes(path, e.ModTime, e.ModTime); err != nil {
+			os.Remove(path)
+			return err
+		}
+	}
+	return nil
+}
+
+// placeNoReplace makes dst the regular file src WITHOUT ever replacing
+// what is at dst: it fails with an error that Is os.ErrExist when anything
+// is there. A hard link does it in one step; across filesystems, or where
+// links are not supported, dst is created exclusively and filled.
+func placeNoReplace(src, dst string) error {
+	err := os.Link(src, dst)
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(dst, st.Mode().Perm())
+	}
+	if err == nil {
+		err = os.Chtimes(dst, st.ModTime(), st.ModTime())
+	}
+	if err != nil {
+		os.Remove(dst)
+	}
+	return err
+}
+
+// exchangeBack undoes an exchange whose displaced copy turned out not to be
+// the one this job installed: the destination's file goes back to its path.
+// What comes back under the other name is the newer copy this job put at
+// the path — unless something was written there in between, which is then
+// kept under that name and said.
+func exchangeBack(e Entry, dst, fresh string) error {
+	if err := exchange(fresh, dst); err != nil {
+		return fmt.Errorf("install %s: the destination's copy changed while it was being replaced and could not be put back: it is at %s, and %s holds the newer copy from the source: %w", e.Dst, fresh, dst, err)
+	}
+	if got, err := regularAt(fresh); err != nil || got.sum != e.SHA256 {
+		return fmt.Errorf("install %s: the destination's copy is not the one this job installed (it changed while it was being replaced) and was put back; what was written to the path meanwhile is kept at %s", e.Dst, fresh)
+	}
+	if err := os.Remove(fresh); err != nil {
+		return fmt.Errorf("install %s: remove %s: %w", e.Dst, fresh, err)
+	}
+	return fmt.Errorf("install %s: the destination's copy is not the one this job installed (it changed while it was being replaced); it was put back and nothing was overwritten", e.Dst)
+}
+
+// replaceByMovingAside is the replacement where two names cannot be
+// exchanged. The destination's copy is moved aside and judged there; the
+// newer copy is then placed with a NO-REPLACE operation, never a rename
+// over the path, so anything that appears at the path while it is empty is
+// kept: the install stops and says so.
+func replaceByMovingAside(e Entry, dst, fresh, aside string, was fileState) error {
+	if err := os.Rename(dst, aside); err != nil {
+		os.Remove(fresh)
+		return fmt.Errorf("install %s: %w", e.Dst, err)
+	}
+	hook("aside", dst)
+	if got, err := regularAt(aside); err != nil || got != was {
+		os.Remove(fresh)
+		if perr := putBack(aside, dst); perr != nil {
+			return fmt.Errorf("install %s: the destination's copy is not the one this job installed (it changed while it was being replaced) and could not be put back; it is at %s: %w", e.Dst, aside, perr)
+		}
+		return fmt.Errorf("install %s: the destination's copy is not the one this job installed (it changed while it was being replaced); it was put back and nothing was overwritten", e.Dst)
+	}
+	err := placeNoReplace(fresh, dst)
+	os.Remove(fresh)
+	if errors.Is(err, os.ErrExist) {
+		// aside is verified to be the copy this job installed, whose
+		// content came from the source: removing it loses nothing.
+		os.Remove(aside)
+		return fmt.Errorf("install %s: something appeared at the path while the copy this job installed was being replaced; it was kept, and the newer copy from the source was not installed over it", e.Dst)
+	}
+	if err != nil {
+		if perr := putBack(aside, dst); perr != nil {
+			return fmt.Errorf("install %s: %w; the destination's copy could not be put back and is at %s: %v", e.Dst, err, aside, perr)
+		}
+		return fmt.Errorf("install %s: %w", e.Dst, err)
 	}
 	if err := os.Remove(aside); err != nil {
 		return fmt.Errorf("install %s: remove the replaced copy %s: %w", e.Dst, aside, err)
 	}
 	return nil
+}
+
+// putBack returns what was moved aside to its path without overwriting
+// anything that appeared there meanwhile.
+func putBack(aside, dst string) error {
+	st, err := os.Lstat(aside)
+	if err != nil {
+		return err
+	}
+	if st.Mode().IsRegular() {
+		if err := placeNoReplace(aside, dst); err != nil {
+			return err
+		}
+		return os.Remove(aside)
+	}
+	// Not a regular file (the path was swapped for a directory or a
+	// symlink at the last moment): it cannot be linked, so it is renamed
+	// back, with the kernel's no-replace rename where there is one.
+	return renameNoReplace(aside, dst)
 }

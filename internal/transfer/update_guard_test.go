@@ -135,8 +135,9 @@ func TestStillAsPlacedIsContentModeAndCategory(t *testing.T) {
 }
 
 // TestReplaceLosesNoWriteThatLandsAtTheLastMoment: the destination's copy
-// is judged after it has been moved out of the way, so a write between
-// "it is as placed" and the replacement is seen — and kept, at its path.
+// is judged again after the exchange has taken it from its path, so a write
+// between "it is as placed" and the replacement is seen — and kept, at its
+// path.
 func TestReplaceLosesNoWriteThatLandsAtTheLastMoment(t *testing.T) {
 	h := newUpdateHost(t)
 	dst := filepath.Join(h.root, "a.go")
@@ -146,12 +147,11 @@ func TestReplaceLosesNoWriteThatLandsAtTheLastMoment(t *testing.T) {
 	if st[0] != StagedUpdate {
 		t.Fatalf("fixture: %s", st[0])
 	}
-	beforeReplace = func(path string) {
+	at(t, "ready", func(path string) {
 		if err := os.WriteFile(path, []byte("written at the last moment"), 0o644); err != nil {
 			t.Error(err)
 		}
-	}
-	t.Cleanup(func() { beforeReplace = nil })
+	})
 	_, err := Install(context.Background(), m, st, h.staging, h.p, InstallExtras{})
 	if err == nil || !strings.Contains(err.Error(), "not the one this job installed") {
 		t.Fatalf("err = %v, want a refusal", err)
@@ -159,11 +159,13 @@ func TestReplaceLosesNoWriteThatLandsAtTheLastMoment(t *testing.T) {
 	if got := mustRead(t, dst); got != "written at the last moment" {
 		t.Errorf("the write was lost: destination holds %q", got)
 	}
-	if _, err := os.Lstat(dst + asideSuffix); !os.IsNotExist(err) {
-		t.Errorf("the moved-aside copy was left behind (err=%v)", err)
+	for _, name := range []string{dst + newSuffix, dst + asideSuffix} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			t.Errorf("%s was left behind (err=%v)", name, err)
+		}
 	}
 	// The newer copy is still staged, and nothing claims it was installed.
-	beforeReplace = nil
+	replaceHook = nil
 	if st := h.diff(t, m); st[0] != PresentDifferent {
 		t.Errorf("afterwards: %s, want %s", st[0], PresentDifferent)
 	}
