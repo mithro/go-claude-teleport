@@ -1,0 +1,197 @@
+package orchestrate
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mithro/go-claude-teleport/internal/remote"
+	"github.com/mithro/go-claude-teleport/internal/session"
+)
+
+// fakeClaudeProfile writes an executable claude-profile whose `list
+// --json` runs body, and makes h ask it for its profiles, as a host with
+// claude-profile installed does. No real claude-profile is involved.
+func fakeClaudeProfile(t *testing.T, h *host, body string) {
+	t.Helper()
+	tool := filepath.Join(t.TempDir(), "claude-profile")
+	script := "#!/bin/sh\nif [ \"$*\" != 'list --json' ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n" + body + "\n"
+	if err := os.WriteFile(tool, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := h.paths.Home
+	h.paths.Profiles = session.NewProfileSource(func() session.ProfileListing {
+		return remote.ListProfiles(context.Background(), tool, home, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")})
+	})
+	h.ep = remote.NewLocal(h.paths, selfExe(t), h.opts)
+}
+
+// claudeProfileLists gives h a claude-profile that lists these profiles
+// (pairs of name and directory) and nothing else.
+func claudeProfileLists(t *testing.T, h *host, nameDir ...string) {
+	t.Helper()
+	var ps []string
+	for i := 0; i+1 < len(nameDir); i += 2 {
+		ps = append(ps, fmt.Sprintf(`{"name": %q, "dir": %q, "default": %v, "reserved": false, "account": "", "logged_in": false, "chromes": []}`,
+			nameDir[i], nameDir[i+1], nameDir[i] == "default"))
+	}
+	doc := filepath.Join(t.TempDir(), "list.json")
+	if err := os.WriteFile(doc, []byte(`{"accounts": [], "account_details": [], "profiles": [`+strings.Join(ps, ", ")+`], "configs": [], "chromes": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeClaudeProfile(t, h, "cat '"+doc+"'")
+}
+
+// extraProfile makes a used config dir outside the ~/.claude-NAME pattern.
+func extraProfile(t *testing.T, h *host, rel string) session.Paths {
+	t.Helper()
+	dir := filepath.Join(h.paths.Home, rel)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".claude.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return h.paths.WithConfigDir(dir)
+}
+
+// A profile that exists only because claude-profile says so (an
+// extra_profiles entry: a directory outside ~/.claude-NAME) is a profile
+// everywhere. The session is found in the source's without anyone naming
+// the directory; it goes into the destination's profile of the SAME NAME,
+// which is a different path there; and `continue` — fresh endpoints rooted
+// at each host's default — finds both again.
+func TestE2EExtraProfileGoesToTheSameNamedExtraProfile(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	srcFar := extraProfile(t, src, "elsewhere/cc-far")
+	dstFar := extraProfile(t, dst, "srv/claude/far")
+	addProfile(t, dst, "work")
+	claudeProfileLists(t, src, "default", src.paths.ConfigDir, "far", srcFar.ConfigDir)
+	claudeProfileLists(t, dst, "default", dst.paths.ConfigDir, "far", dstFar.ConfigDir, "work", filepath.Join(dst.paths.Home, ".claude-work"))
+	seedSessionIn(t, srcFar, filepath.Join(src.paths.Home, "proj"))
+
+	o := baseOptions()
+	p, j := teleport(t, o, src, dst)
+	if j.Outcome != "success" {
+		t.Fatalf("outcome %q", j.Outcome)
+	}
+	if p.Options.SourceConfigDir != srcFar.ConfigDir || p.Options.DestConfigDir != dstFar.ConfigDir {
+		t.Errorf("config dirs = %q -> %q, want %q -> %q", p.Options.SourceConfigDir, p.Options.DestConfigDir, srcFar.ConfigDir, dstFar.ConfigDir)
+	}
+	if !strings.Contains(p.DestConfigWhy, "same name") {
+		t.Errorf("why = %q", p.DestConfigWhy)
+	}
+	if got := transcriptsUnder(t, dstFar.ConfigDir); len(got) != 1 {
+		t.Errorf("transcripts in the destination's far profile: %v", got)
+	}
+	for _, dir := range []string{dst.paths.ConfigDir, filepath.Join(dst.paths.Home, ".claude-work")} {
+		if got := transcriptsUnder(t, dir); len(got) != 0 {
+			t.Errorf("the session must not be in %s: %v", dir, got)
+		}
+	}
+	var buf strings.Builder
+	p.Render(&buf)
+	if want := srcFar.ConfigDir + " (profile far) -> " + dstFar.ConfigDir + " (profile far)"; !strings.Contains(buf.String(), want) {
+		t.Errorf("plan render lacks %q:\n%s", want, buf.String())
+	}
+
+	p, j, err := rerun(t, o, src, dst)
+	if err != nil || j.Outcome != "success" {
+		t.Fatalf("continue: %v (outcome %q)", err, j.Outcome)
+	}
+	if p.Options.DestConfigDir != dstFar.ConfigDir || len(transcriptsUnder(t, dstFar.ConfigDir)) != 1 || len(transcriptsUnder(t, dst.paths.ConfigDir)) != 0 {
+		t.Errorf("continue: dest %q, transcripts far %v default %v", p.Options.DestConfigDir, transcriptsUnder(t, dstFar.ConfigDir), transcriptsUnder(t, dst.paths.ConfigDir))
+	}
+}
+
+// --dest-profile takes claude-profile's name for a directory anywhere, and
+// --dest-config-dir the directory itself.
+func TestE2EDestFlagsReachAnExtraProfile(t *testing.T) {
+	for _, flag := range []string{"dest-profile", "dest-config-dir"} {
+		t.Run(flag, func(t *testing.T) {
+			src := newHost(t, "laptop.example", "alice", nil)
+			dst := newHost(t, "big-storage.example", "bob", nil)
+			dstFar := extraProfile(t, dst, "srv/claude/far")
+			claudeProfileLists(t, dst, "default", dst.paths.ConfigDir, "far", dstFar.ConfigDir)
+			seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
+			o := baseOptions()
+			if flag == "dest-profile" {
+				o.DestProfile = "far"
+			} else {
+				o.DestConfigDir = dstFar.ConfigDir
+			}
+			p, j := teleport(t, o, src, dst)
+			if j.Outcome != "success" || p.Options.DestConfigDir != dstFar.ConfigDir || len(transcriptsUnder(t, dstFar.ConfigDir)) != 1 {
+				t.Errorf("outcome %q, dest %q, transcripts %v", j.Outcome, p.Options.DestConfigDir, transcriptsUnder(t, dstFar.ConfigDir))
+			}
+			if got := transcriptsUnder(t, dst.paths.ConfigDir); len(got) != 0 {
+				t.Errorf("must not also be in ~/.claude: %v", got)
+			}
+		})
+	}
+}
+
+// A profile claude-profile hides on the destination (ignore_profiles) is
+// not chosen for having the source profile's name, and is not offered by
+// name; its directory named outright is still a Claude config dir and is
+// used.
+func TestE2EHiddenDestProfileIsNotOfferedButCanBeNamed(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	srcOld := addProfile(t, src, "old")
+	dstOld := addProfile(t, dst, "old")
+	claudeProfileLists(t, dst, "default", dst.paths.ConfigDir) // no "old": hidden
+	seedSessionIn(t, srcOld, filepath.Join(src.paths.Home, "proj"))
+
+	p, err := Preflight(context.Background(), baseOptions(), src.ep, dst.ep, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Options.DestConfigDir != dst.paths.ConfigDir || !strings.Contains(p.DestConfigWhy, `no profile "old"`) {
+		t.Errorf("dest = %q (%s), want the default: the same-named profile is hidden", p.Options.DestConfigDir, p.DestConfigWhy)
+	}
+
+	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+	o := baseOptions()
+	o.DestProfile = "old"
+	_, err = Preflight(context.Background(), o, src.ep, dst.ep, sid)
+	var re *RefusedError
+	if !asRefused(err, &re) || !strings.Contains(re.Reason, `no profile "old"`) {
+		t.Fatalf("--dest-profile for a hidden profile must be refused, got %v", err)
+	}
+
+	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+	o = baseOptions()
+	o.DestConfigDir = dstOld.ConfigDir
+	p, j := teleport(t, o, src, dst)
+	if j.Outcome != "success" || p.Options.DestConfigDir != dstOld.ConfigDir || len(transcriptsUnder(t, dstOld.ConfigDir)) != 1 {
+		t.Errorf("--dest-config-dir on the hidden profile: outcome %q, dest %q, transcripts %v", j.Outcome, p.Options.DestConfigDir, transcriptsUnder(t, dstOld.ConfigDir))
+	}
+}
+
+// A claude-profile that is installed and broken on both hosts never fails
+// a teleport: each side falls back to the naming pattern, and the
+// teleport is the one a host without claude-profile would have done.
+func TestE2EBrokenClaudeProfileFallsBackToTheNamingPattern(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	srcWork := addProfile(t, src, "work")
+	dstWork := addProfile(t, dst, "work")
+	fakeClaudeProfile(t, src, "echo 'claude-profile: config.json: bad' >&2\nexit 2")
+	fakeClaudeProfile(t, dst, "echo 'not json at all'")
+	seedSessionIn(t, srcWork, filepath.Join(src.paths.Home, "proj"))
+
+	p, j := teleport(t, baseOptions(), src, dst)
+	if j.Outcome != "success" || p.Options.DestConfigDir != dstWork.ConfigDir || len(transcriptsUnder(t, dstWork.ConfigDir)) != 1 {
+		t.Errorf("outcome %q, dest %q, transcripts %v", j.Outcome, p.Options.DestConfigDir, transcriptsUnder(t, dstWork.ConfigDir))
+	}
+	for _, h := range []*host{src, dst} {
+		if w := h.paths.Profiles.Listing().Warning; w == "" {
+			t.Errorf("%s: the fallback must leave a warning to show", h.name)
+		}
+	}
+}
