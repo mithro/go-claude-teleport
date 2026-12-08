@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
@@ -230,9 +231,11 @@ func TestTmuxField(t *testing.T) {
 		t.Skip("tmux not installed")
 	}
 	e := setup(t)
-	sock := filepath.Join(t.TempDir(), "sock")
+	sock := filepath.Join(testsock.Dir(t, len("sock")), "sock")
+	// -f /dev/null: the developer's ~/.tmux.conf (a base-index, hooks) is
+	// not this test's to depend on.
 	tm := func(args ...string) string {
-		out, err := exec.Command("tmux", append([]string{"-S", sock}, args...)...).Output()
+		out, err := exec.Command("tmux", append([]string{"-S", sock, "-f", "/dev/null"}, args...)...).Output()
 		if err != nil {
 			t.Fatalf("tmux %v: %v", args, err)
 		}
