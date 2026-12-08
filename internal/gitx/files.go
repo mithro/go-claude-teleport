@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 
 	"github.com/mithro/go-claude-teleport/internal/session"
@@ -22,6 +24,57 @@ type walkOptions struct {
 	skipDirs map[string]bool   // absolute dirs never entered
 	excludes []string          // path.Match patterns on the slash-relative path
 	matcher  gitignore.Matcher // nil = no ignore handling
+	// tracked is what the index at root tracks. A path the matcher calls
+	// ignored still travels when it is tracked (issue #22): git itself
+	// only applies ignore rules to UNTRACKED paths, so a file committed
+	// under an ignored directory is as much part of the checkout as any
+	// other, and leaving it behind shows up as a deletion on the
+	// destination. nil = nothing is tracked.
+	tracked *trackedSet
+	// onIgnored, when set, is called for every path skipped because it is
+	// ignored and untracked — once for a skipped directory, not once per
+	// file below it. IgnoredSummaryOf uses it to say what is left behind.
+	onIgnored func(abs, rel string, isDir bool)
+}
+
+// trackedSet is the set of paths one index tracks, plus every directory
+// that holds one of them, so walk can tell in O(1) whether an ignored
+// directory must still be entered.
+type trackedSet struct {
+	files map[string]bool // slash-relative paths of index entries
+	dirs  map[string]bool // every ancestor directory of a path in files
+}
+
+func (t *trackedSet) file(rel string) bool { return t != nil && t.files[rel] }
+func (t *trackedSet) dir(rel string) bool  { return t != nil && t.dirs[rel] }
+
+// trackedIn reads the index of the checkout at root: the main checkout's
+// .git/index, or a linked worktree's own .git/worktrees/<name>/index —
+// EnableDotGitCommonDir is what makes go-git pick the right one, exactly as
+// Inspect opens the repository.
+//
+// Gitlinks (submodules) are left out: the entry names a directory, not a
+// file, and submodule working trees do not travel in any case.
+func trackedIn(root string) (*trackedSet, error) {
+	repo, err := git.PlainOpenWithOptions(root, &git.PlainOpenOptions{EnableDotGitCommonDir: true})
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", root, err)
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, fmt.Errorf("index of %s: %w", root, err)
+	}
+	t := &trackedSet{files: map[string]bool{}, dirs: map[string]bool{}}
+	for _, e := range idx.Entries {
+		if e.Mode == filemode.Submodule {
+			continue
+		}
+		t.files[e.Name] = true
+		for d := path.Dir(e.Name); d != "." && !t.dirs[d]; d = path.Dir(d) {
+			t.dirs[d] = true
+		}
+	}
+	return t, nil
 }
 
 // Files lists what to move for the plan (spec §8).
@@ -59,13 +112,19 @@ func filesFreshMain(p *Plan, excludes []string, includeIgnored bool) ([]session.
 		skip[dir] = true
 		skip[filepath.Join(info.CommonDir, "worktrees", name)] = true
 	}
+	// The tracked set is only needed to overrule the matcher, so neither is
+	// read under --include-ignored (everything travels then anyway).
 	var mainMatcher gitignore.Matcher
+	var mainTracked *trackedSet
 	if !includeIgnored {
 		if mainMatcher, err = ignoreMatcher(p.SrcMain); err != nil {
 			return nil, err
 		}
+		if mainTracked, err = trackedIn(p.SrcMain); err != nil {
+			return nil, err
+		}
 	}
-	entries, err := walk(walkOptions{root: p.SrcMain, category: session.CatRepo, skipDirs: skip, excludes: excludes, matcher: mainMatcher})
+	entries, err := walk(walkOptions{root: p.SrcMain, category: session.CatRepo, skipDirs: skip, excludes: excludes, matcher: mainMatcher, tracked: mainTracked})
 	if err != nil {
 		return nil, err
 	}
@@ -77,12 +136,16 @@ func filesFreshMain(p *Plan, excludes []string, includeIgnored bool) ([]session.
 	// separately as CatWorktree with its own ignore rules, and drop any
 	// duplicates from the main walk.
 	var wtMatcher gitignore.Matcher
+	var wtTracked *trackedSet
 	if !includeIgnored {
 		if wtMatcher, err = ignoreMatcher(p.SrcWorktree); err != nil {
 			return nil, err
 		}
+		if wtTracked, err = trackedIn(p.SrcWorktree); err != nil {
+			return nil, err
+		}
 	}
-	wt, err := walk(walkOptions{root: p.SrcWorktree, category: session.CatWorktree, excludes: excludes, matcher: wtMatcher})
+	wt, err := walk(walkOptions{root: p.SrcWorktree, category: session.CatWorktree, excludes: excludes, matcher: wtMatcher, tracked: wtTracked})
 	if err != nil {
 		return nil, err
 	}
@@ -169,8 +232,20 @@ func entryFor(root, rel string, cat session.Category) (session.FileEntry, error)
 	return e, nil
 }
 
+// walk lists everything under o.root that travels.
+//
+// Ignore handling follows git: a rule only ever hides an UNTRACKED path.
+// So a path the matcher calls ignored is still listed when the index
+// tracks it, and an ignored directory is still entered when a tracked file
+// lies somewhere below it. Inside such a directory every untracked path
+// stays skipped — the directory's ignored-ness is inherited explicitly
+// (ignoredDirs) rather than by asking the matcher about the nested path,
+// because whether a pattern like "/tmp/" or "a/b/" also matches "tmp/x" is
+// not something the matcher documents. That is also git's own rule: a file
+// cannot be re-included once a parent directory is excluded.
 func walk(o walkOptions) ([]session.FileEntry, error) {
 	var out []session.FileEntry
+	ignoredDirs := map[string]bool{} // ignored directories entered for their tracked content
 	err := filepath.WalkDir(o.root, func(abs string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -194,11 +269,21 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 				return nil
 			}
 			inGit := rel == ".git" || strings.HasPrefix(rel, ".git/")
-			if o.matcher != nil && !inGit && o.matcher.Match(strings.Split(rel, "/"), d.IsDir()) {
-				if d.IsDir() {
-					return filepath.SkipDir
+			if o.matcher != nil && !inGit && (ignoredDirs[path.Dir(rel)] || o.matcher.Match(strings.Split(rel, "/"), d.IsDir())) {
+				switch {
+				case d.IsDir() && o.tracked.dir(rel):
+					ignoredDirs[rel] = true
+				case !d.IsDir() && o.tracked.file(rel):
+					// tracked: travels whatever the ignore rules say
+				default:
+					if o.onIgnored != nil {
+						o.onIgnored(abs, rel, d.IsDir())
+					}
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
 				}
-				return nil
 			}
 		}
 		e, err := entryFor(o.root, rel, o.category)

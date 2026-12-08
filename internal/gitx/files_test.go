@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -201,5 +202,154 @@ func TestFilesFreshMainSkipsRelativeGitdirWorktrees(t *testing.T) {
 		if !has(files, want) {
 			t.Errorf("missing repo entry %q", want)
 		}
+	}
+}
+
+// trackedUnderIgnoredFixture fills dir (a checkout: main or linked) with
+// the shapes issue #22 is about and commits the tracked ones. The files are
+// committed BEFORE the ignore rules exist, the usual way a repository ends
+// up with tracked files under an ignored directory.
+//
+//	tmp/            ignored by the rooted pattern "/tmp/"
+//	  keep.txt        tracked
+//	  junk.txt        untracked
+//	  sub/junk2.txt   untracked, in an untracked directory
+//	  sub2/deep/keep2.txt  tracked, two levels down
+//	  sub2/junk3.txt  untracked, beside a directory with tracked content
+//	nested/deep/    ignored by the slash-containing pattern "nested/deep/"
+//	  tracked.txt     tracked
+//	  untracked.txt   untracked
+//	scratch/x       untracked directory, ignored outright
+//	tracked.log     tracked, ignored by "*.log"
+//	other.log       untracked, ignored by "*.log"
+func trackedUnderIgnoredFixture(t *testing.T, dir string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, "tmp", "keep.txt"), "tracked\n")
+	writeFile(t, filepath.Join(dir, "tmp", "sub2", "deep", "keep2.txt"), "tracked\n")
+	writeFile(t, filepath.Join(dir, "nested", "deep", "tracked.txt"), "tracked\n")
+	writeFile(t, filepath.Join(dir, "tracked.log"), "tracked\n")
+	commitAllCLI(t, dir, "files that an ignore rule will cover")
+	writeFile(t, filepath.Join(dir, ".gitignore"), "/tmp/\nnested/deep/\nscratch/\n*.log\n")
+	commitAllCLI(t, dir, "ignore rules")
+	writeFile(t, filepath.Join(dir, "tmp", "junk.txt"), "untracked\n")
+	writeFile(t, filepath.Join(dir, "tmp", "sub", "junk2.txt"), "untracked\n")
+	writeFile(t, filepath.Join(dir, "tmp", "sub2", "junk3.txt"), "untracked\n")
+	writeFile(t, filepath.Join(dir, "nested", "deep", "untracked.txt"), "untracked\n")
+	writeFile(t, filepath.Join(dir, "scratch", "x"), "untracked\n")
+	writeFile(t, filepath.Join(dir, "other.log"), "untracked\n")
+	// The fixture is only meaningful while git agrees nothing is dirty:
+	// every untracked file above is ignored, every tracked one unmodified.
+	if st := porcelain(t, dir); st != nil {
+		t.Fatalf("fixture is not clean: %v", st)
+	}
+}
+
+var (
+	trackedUnderIgnored = []string{"tmp", "tmp/keep.txt", "tmp/sub2", "tmp/sub2/deep", "tmp/sub2/deep/keep2.txt", "nested", "nested/deep", "nested/deep/tracked.txt", "tracked.log"}
+	untrackedIgnored    = []string{"tmp/junk.txt", "tmp/sub", "tmp/sub/junk2.txt", "tmp/sub2/junk3.txt", "nested/deep/untracked.txt", "scratch", "scratch/x", "other.log"}
+)
+
+// checkTrackedUnderIgnored asserts the issue #22 rule on the entries of one
+// category: tracked files always travel, untracked ignored ones only with
+// includeIgnored.
+func checkTrackedUnderIgnored(t *testing.T, files []session.FileEntry, cat session.Category, includeIgnored bool) {
+	t.Helper()
+	got := map[string]bool{}
+	for _, r := range rels(files, cat) {
+		got[r] = true
+	}
+	for _, want := range trackedUnderIgnored {
+		if !got[want] {
+			t.Errorf("includeIgnored=%v: tracked path %q is missing; have %v", includeIgnored, want, rels(files, cat))
+		}
+	}
+	for _, r := range untrackedIgnored {
+		if got[r] != includeIgnored {
+			t.Errorf("includeIgnored=%v: untracked ignored path %q listed=%v", includeIgnored, r, got[r])
+		}
+	}
+}
+
+// TestFilesFreshMainSendsTrackedFilesUnderIgnoredDirs is issue #22: a file
+// committed under a directory that .gitignore also lists was skipped, so
+// the destination checkout reported it deleted. It also pins that the
+// ignored-ness of an entered directory is inherited by its untracked
+// content for rooted ("/tmp/") and slash-containing ("nested/deep/")
+// patterns alike, which walk does itself rather than trusting the matcher
+// with nested paths.
+func TestFilesFreshMainSendsTrackedFilesUnderIgnoredDirs(t *testing.T) {
+	dir := t.TempDir()
+	initRepo(t, dir)
+	trackedUnderIgnoredFixture(t, dir)
+	info, err := Inspect(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanTransfer(info, &DestState{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, includeIgnored := range []bool{false, true} {
+		files, err := Files(p, nil, includeIgnored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkTrackedUnderIgnored(t, files, session.CatRepo, includeIgnored)
+	}
+}
+
+// TestFilesFreshMainLinkedSendsTrackedFilesUnderIgnoredDirs is the same
+// rule for a linked worktree as the session worktree. The files are
+// committed on the worktree's branch only, so they are in the WORKTREE's
+// index (.git/worktrees/feat/index) and not in the main checkout's: a walk
+// that consulted the wrong index would drop them.
+func TestFilesFreshMainLinkedSendsTrackedFilesUnderIgnoredDirs(t *testing.T) {
+	dir := t.TempDir()
+	initRepo(t, dir)
+	w := addWorktree(t, dir, "feat")
+	trackedUnderIgnoredFixture(t, w)
+	info, err := Inspect(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanTransfer(info, &DestState{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, includeIgnored := range []bool{false, true} {
+		files, err := Files(p, nil, includeIgnored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkTrackedUnderIgnored(t, files, session.CatWorktree, includeIgnored)
+		for _, e := range files {
+			if e.Category == session.CatRepo && (e.Rel == "tmp" || strings.HasPrefix(e.Rel, "tmp/")) {
+				t.Errorf("includeIgnored=%v: %q listed under the main checkout, which has no tmp/", includeIgnored, e.Rel)
+			}
+		}
+	}
+}
+
+// TestFilesExcludeStillWinsOverTracked: --exclude is the user's explicit
+// instruction and is unchanged by the tracked-files rule — an excluded
+// path stays out even when it is tracked.
+func TestFilesExcludeStillWinsOverTracked(t *testing.T) {
+	dir := t.TempDir()
+	initRepo(t, dir)
+	trackedUnderIgnoredFixture(t, dir)
+	info, err := Inspect(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanTransfer(info, &DestState{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Files(p, []string{"keep.txt"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has(files, "tmp/keep.txt") || !has(files, "tmp/sub2/deep/keep2.txt") {
+		t.Errorf("--exclude keep.txt: %v", rels(files, session.CatRepo))
 	}
 }
