@@ -82,11 +82,11 @@ func TestBuildHashesRewrittenContent(t *testing.T) {
 		t.Fatalf("entries = %d", len(m.Entries))
 	}
 	tr := m.Entries[1]
-	// session.RewriteJSONL decodes each line into a plain map and re-encodes
-	// it; encoding/json sorts map keys alphabetically, so the rewritten
-	// output reorders "type","cwd",... to "cwd",...,"type".
-	wantContent := `{"cwd":"` + bob + `/work","sessionId":"` + sid + `","type":"user"}` + "\n" +
-		`{"cwd":"` + bob + `/work","n":1.50,"type":"assistant"}` + "\n"
+	// session.RewriteJSONL replaces only the string literals the path map
+	// changes: the rewritten content is the source's, key order and number
+	// spelling ("1.50") included, with the home prefix swapped.
+	wantContent := `{"type":"user","cwd":"` + bob + `/work","sessionId":"` + sid + `"}` + "\n" +
+		`{"type":"assistant","cwd":"` + bob + `/work","n":1.50}` + "\n"
 	if tr.SHA256 != sha(wantContent) || tr.Size != int64(len(wantContent)) {
 		t.Errorf("transcript hash/size are not of the rewritten content: %+v", tr)
 	}
@@ -146,6 +146,66 @@ func TestBuildProjectDirMappingRecomputesMungedComponent(t *testing.T) {
 	dir := m.Entries[0]
 	if dir.Dst != dstProj {
 		t.Errorf("dir Dst = %q, want %q", dir.Dst, dstProj)
+	}
+}
+
+// TestBuildHashOfUnmatchedRewriteEqualsRawFile pins what a real trial got
+// wrong: with a non-empty path map that matches nothing in a file (the two
+// hosts share a home directory and the teleport passed an unrelated --map),
+// the file still goes through session.RewriteJSONL / RewriteJSON — and must
+// come out untouched, so the manifest's hash and size are the raw file's
+// and the destination copy can be compared with the source.
+func TestBuildHashOfUnmatchedRewriteEqualsRawFile(t *testing.T) {
+	_, _, files := sourceTree(t)
+	// Formatting a decode/re-encode would not reproduce: unsorted keys,
+	// spaces, "\/" and \u escapes, a number spelled 1.50, CRLF, a blank
+	// line, a line that is not JSON, and no newline after the last record.
+	writeFile(t, files[1].Path(),
+		`{"type":"user","cwd":"/home/alice/work","sessionId":"`+sid+`"}`+"\n"+
+			`{ "type" : "assistant", "n" : 1.50, "a" : "caf\u00e9 x\/y" }`+"\r\n"+
+			"\n"+
+			"not json\n"+
+			`{"z":1,"a":{"/home/alice/work/main.go":12345678901234567890}}`)
+	writeFile(t, files[3].Path(), "{\n\t\"path\": \"/home/alice/work/x\",\n\t\"a\": [ 1.0, 1e3 ]\n}")
+	pm := session.NewPathMap(session.Mapping{From: "/srv/unrelated", To: "/srv/elsewhere"})
+	m, err := Build(context.Background(), sid, session.ID(sid), "a", "b", files, pm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{1, 2, 3} { // transcript, subagent transcript, todos .json
+		e := m.Entries[i]
+		if !e.Rewrite {
+			t.Fatalf("entry %d (%s) is not a rewrite entry; the test would prove nothing", i, e.Src)
+		}
+		raw, err := os.ReadFile(e.Src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.SHA256 != sha(string(raw)) || e.Size != int64(len(raw)) {
+			t.Errorf("%s: manifest sha256/size %s/%d differ from the raw file's %s/%d", e.Src, e.SHA256, e.Size, sha(string(raw)), len(raw))
+		}
+	}
+}
+
+// TestBuildUnparseableJSONDocumentIsAnErrorNamingTheFile pins what happens
+// to a .json session file that is not one JSON document — including the
+// case the decode/re-encode rewrite used to let through by silently
+// dropping the junk: a complete value followed by "}" or "]". It stops the
+// build, like every other unparseable .json, and the error says which file.
+// (With an empty path map nothing is rewritten and nothing is parsed.)
+func TestBuildUnparseableJSONDocumentIsAnErrorNamingTheFile(t *testing.T) {
+	for _, bad := range []string{`{"a":"/a"}}`, `["/a"]]`, `{"a":"/a"} trailing`, `{"a":`} {
+		_, home, files := sourceTree(t)
+		todo := files[3]
+		writeFile(t, todo.Path(), bad)
+		pm := session.NewPathMap(session.Mapping{From: home, To: bobHome(home)})
+		_, err := Build(context.Background(), sid, session.ID(sid), "a", "b", files, pm)
+		if err == nil || !strings.Contains(err.Error(), todo.Path()) || !strings.Contains(err.Error(), "rewrite json: parse") {
+			t.Errorf("%s: err = %v, want a parse error naming %s", bad, err, todo.Path())
+		}
+		if _, err := Build(context.Background(), sid, session.ID(sid), "a", "b", files, session.NewPathMap()); err != nil {
+			t.Errorf("%s: with an empty path map the file is copied raw, but Build failed: %v", bad, err)
+		}
 	}
 }
 

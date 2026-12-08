@@ -98,11 +98,24 @@ func stagedState(stagingDir string, e Entry) (staged bool, mismatch bool, err er
 // exists: JSONL transcripts are compared record-wise (tolerating
 // re-encoding, i.e. key order/whitespace changes); everything else is
 // compared by exact byte prefix.
+//
+// A .json document that is not a byte prefix also passes when it is the
+// SAME document as the staged one under JSON equality. That is the .json
+// counterpart of the record-wise rule, and it is needed for the same
+// destinations: session.RewriteJSON used to re-encode every .json file it
+// touched (sorted keys, 2-space indentation) and now sends the source's own
+// bytes, so an unchanged sidecar a previous teleport installed differs in
+// hash from the incoming one without differing in content. Without this
+// the re-teleport would stop at preflight on a file that has not changed.
 func ffPrefixCheck(dst, staged string) (bool, error) {
 	if strings.HasSuffix(dst, ".jsonl") {
 		return session.IsRecordPrefix(dst, staged)
 	}
-	return session.IsPrefix(dst, staged)
+	ok, err := session.IsPrefix(dst, staged)
+	if err != nil || ok || !strings.HasSuffix(dst, ".json") {
+		return ok, err
+	}
+	return session.IsSameJSON(dst, staged)
 }
 
 // deferrableCategory reports whether Entry.Deferred is meaningful for cat.

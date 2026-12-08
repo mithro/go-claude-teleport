@@ -212,8 +212,12 @@ Absolute paths inside the moved JSON files are rewritten when the two
 machines differ, including the munged project-directory name. `$HOME` is
 mapped to the destination's `$HOME` automatically when they differ, and
 the source config dir to the destination's when *they* differ; the
-paths are otherwise identical by default. Unknown fields and numbers
-survive the rewrite untouched.
+paths are otherwise identical by default. A moved file differs from its
+source only where a path was actually rewritten: only the JSON strings
+(keys and values) that contain a mapped path are replaced, and every other
+byte — key order, unknown fields, numbers, whitespace — is copied as it is.
+A file in which no path needed rewriting arrives byte-identical, with the
+same size and SHA-256 as the source.
 
 ### Profiles: more than one Claude config dir
 

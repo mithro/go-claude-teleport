@@ -121,6 +121,124 @@ func TestInstallFastForwardOverwritesOnlyPrefix(t *testing.T) {
 	}
 }
 
+// reencodedJSON renders doc the way session.RewriteJSON used to write every
+// .json file it sent: decoded, keys sorted, 2-space indentation, a newline.
+func reencodedJSON(t *testing.T, doc []byte) []byte {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(doc, &v); err != nil {
+		t.Fatalf("fixture is not JSON: %v: %s", err, doc)
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// TestInstallFastForwardsReencodedEqualJSON drives Install — not only Diff —
+// over a destination whose .json sidecar was installed by a version that
+// re-encoded it. The incoming copy now has the source's own formatting, so
+// the two differ in bytes and hash while being the same document: Install
+// must accept that as a fast-forward and leave the incoming bytes in place.
+func TestInstallFastForwardsReencodedEqualJSON(t *testing.T) {
+	m, staging, p := staged(t)
+	todo := m.Entries[3]
+	incoming, err := os.ReadFile(StagedPath(staging, todo.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := reencodedJSON(t, incoming)
+	if bytes.Equal(old, incoming) || bytes.HasPrefix(incoming, old) {
+		t.Fatalf("the re-encoded copy is a byte prefix of the incoming one; the test would prove nothing:\n%s\n%s", old, incoming)
+	}
+	os.MkdirAll(filepath.Dir(todo.Dst), 0o700)
+	if err := os.WriteFile(todo.Dst, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Diff(context.Background(), m, staging, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st[todo.ID] != FFCandidate {
+		t.Fatalf("status = %s, want ff-candidate", st[todo.ID])
+	}
+	rep, err := Install(context.Background(), m, st, staging, p, InstallExtras{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.FastForwarded != 1 || len(rep.FastForwardedIDs) != 1 || rep.FastForwardedIDs[0] != todo.ID {
+		t.Errorf("report = %+v, want exactly the todos entry fast-forwarded", rep)
+	}
+	got, _ := os.ReadFile(todo.Dst)
+	if !bytes.Equal(got, incoming) {
+		t.Errorf("destination holds\n%s\nwant the incoming bytes\n%s", got, incoming)
+	}
+}
+
+// TestInstallRefusesDifferentJSONDocument is the other half: a .json file
+// that is NOT the same document is refused, and left alone — both when Diff
+// classified it honestly (present-different) and when Install is handed a
+// status map that claims ff-candidate, where its own authoritative re-check
+// is the only gate. Junk after an otherwise equal document counts as
+// different.
+func TestInstallRefusesDifferentJSONDocument(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		onDest func(incoming []byte) []byte
+	}{
+		{"different content", func(incoming []byte) []byte {
+			return reencodedJSON(t, bytes.Replace(incoming, []byte("/work/x"), []byte("/work/y"), 1))
+		}},
+		{"equal document followed by junk", func(incoming []byte) []byte {
+			return append(bytes.TrimSpace(reencodedJSON(t, incoming)), []byte("} garbage\n")...)
+		}},
+	} {
+		for _, hostile := range []bool{false, true} {
+			name := tc.name + "/diff status"
+			if hostile {
+				name = tc.name + "/status map claims ff-candidate"
+			}
+			t.Run(name, func(t *testing.T) {
+				m, staging, p := staged(t)
+				todo := m.Entries[3]
+				incoming, err := os.ReadFile(StagedPath(staging, todo.ID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				onDest := tc.onDest(incoming)
+				if bytes.Equal(onDest, reencodedJSON(t, incoming)) {
+					t.Fatal("fixture does not differ from the equal document")
+				}
+				os.MkdirAll(filepath.Dir(todo.Dst), 0o700)
+				if err := os.WriteFile(todo.Dst, onDest, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				st, err := Diff(context.Background(), m, staging, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st[todo.ID] != PresentDifferent {
+					t.Fatalf("status = %s, want present-different", st[todo.ID])
+				}
+				if hostile {
+					st[todo.ID] = FFCandidate
+				}
+				_, err = Install(context.Background(), m, st, staging, p, InstallExtras{})
+				if err == nil || !strings.Contains(err.Error(), todo.Dst) || !strings.Contains(err.Error(), "present-different") {
+					t.Fatalf("err = %v, want a refusal naming the path", err)
+				}
+				if got, _ := os.ReadFile(todo.Dst); !bytes.Equal(got, onDest) {
+					t.Errorf("the refused file was modified:\n%s", got)
+				}
+			})
+		}
+	}
+}
+
 func TestInstallRefusesCollision(t *testing.T) {
 	m, staging, p := staged(t)
 	os.MkdirAll(filepath.Dir(m.Entries[3].Dst), 0o700)
