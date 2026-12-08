@@ -250,14 +250,38 @@ func dirtyFromStatus(st git.Status) Dirty {
 // worktree.useRelativePaths is set, so it is resolved the same way
 // readGitdirFile resolves a relative W/.git.
 func linkedWorktrees(commonDir string) (map[string]string, error) {
-	out := map[string]string{}
+	out, unreadable, err := readLinkedWorktrees(commonDir)
+	if err != nil {
+		return nil, err
+	}
+	// Strict: a registration that cannot be read fails the caller, so a
+	// worktree is never skipped (or transferred) by mistake. The first in
+	// name order, so the error does not vary from run to run.
+	var names []string
+	for name := range unreadable {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		return nil, unreadable[names[0]]
+	}
+	return out, nil
+}
+
+// readLinkedWorktrees is linkedWorktrees without the strictness: a
+// registration whose gitdir file cannot be read is returned in unreadable
+// (name -> why) instead of failing the whole listing. OtherWorktreesOf
+// uses it directly, because a warning about what is left behind must
+// degrade for one broken registration rather than disappear.
+func readLinkedWorktrees(commonDir string) (dirs map[string]string, unreadable map[string]error, err error) {
+	dirs, unreadable = map[string]string{}, map[string]error{}
 	base := filepath.Join(commonDir, "worktrees")
 	entries, err := os.ReadDir(base)
 	if errors.Is(err, os.ErrNotExist) {
-		return out, nil
+		return dirs, unreadable, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -266,13 +290,14 @@ func linkedWorktrees(commonDir string) (map[string]string, error) {
 		dir := filepath.Join(base, e.Name())
 		gd, err := os.ReadFile(filepath.Join(dir, "gitdir"))
 		if err != nil {
-			return nil, fmt.Errorf("worktree %s: %w", e.Name(), err)
+			unreadable[e.Name()] = fmt.Errorf("worktree %s: %w", e.Name(), err)
+			continue
 		}
 		v := strings.TrimSpace(string(gd))
 		if !filepath.IsAbs(v) {
 			v = filepath.Join(dir, v)
 		}
-		out[e.Name()] = filepath.Dir(filepath.Clean(v))
+		dirs[e.Name()] = filepath.Dir(filepath.Clean(v))
 	}
-	return out, nil
+	return dirs, unreadable, nil
 }
