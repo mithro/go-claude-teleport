@@ -399,28 +399,31 @@ func (s *sideWriter) Write(b []byte) (int, error) {
 //
 // Left out when anything else is there to report: an error that is exactly
 // io.EOF, the source's "you stopped reading" (remote.ErrStreamAbandoned),
-// which is this pump's own doing once the write has failed, and an error
-// whose text an earlier one already carries (a local stream reports the same
-// failure from its Read or Write and again from its Close).
+// which is this pump's own doing once the write has failed, and the error
+// that stopped one side's half of the copy when that side's Close error is
+// the same failure again (sameFailure). A local stream reports one failure
+// both ways. Errors from different sides are never taken for one another,
+// however alike they read: both ends can fail with "unexpected EOF".
 func pumpError(readErr, writeErr, srcErr, dstErr error) error {
-	order := []error{srcErr, readErr, dstErr}
+	// Each side's Close error, then the error its half of the copy saw.
+	src, dst := [2]error{srcErr, readErr}, [2]error{dstErr, writeErr}
+	sides := [][2]error{src, dst}
 	if writeErr != nil {
-		order = []error{dstErr, writeErr, srcErr, readErr}
+		sides = [][2]error{dst, src}
 	}
 	var all, kept []error
-	for _, e := range order {
-		if e == nil {
-			continue
-		}
-		all = append(all, e)
-		if e == io.EOF || errors.Is(e, remote.ErrStreamAbandoned) {
-			continue
-		}
-		repeat := false
-		for _, k := range kept {
-			repeat = repeat || strings.Contains(k.Error(), e.Error())
-		}
-		if !repeat {
+	for _, side := range sides {
+		for i, e := range side {
+			if e == nil {
+				continue
+			}
+			all = append(all, e)
+			if e == io.EOF || errors.Is(e, remote.ErrStreamAbandoned) {
+				continue
+			}
+			if i == 1 && side[0] != nil && sameFailure(side[0], e) {
+				continue
+			}
 			kept = append(kept, e)
 		}
 	}
@@ -439,6 +442,14 @@ func pumpError(readErr, writeErr, srcErr, dstErr error) error {
 		rest = append(rest, e.Error())
 	}
 	return fmt.Errorf("%w (also: %s)", kept[0], strings.Join(rest, "; "))
+}
+
+// sameFailure reports whether a stream's Close error is the error its Read
+// or Write gave, over again: the same error, a wrapping of it, or its text
+// with a prefix in front ("stream tar/send:1: " + the rest).
+func sameFailure(closeErr, copyErr error) bool {
+	c, e := closeErr.Error(), copyErr.Error()
+	return errors.Is(closeErr, copyErr) || c == e || strings.HasSuffix(c, ": "+e)
 }
 
 func (r *runner) runTransfer(ctx context.Context) error {
