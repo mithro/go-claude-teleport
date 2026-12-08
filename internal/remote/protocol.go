@@ -30,9 +30,13 @@ type HostInfo struct {
 
 	// Profiles is every Claude config dir on the host
 	// (session.Paths.AllProfiles): the one this endpoint is rooted at
-	// first — ConfigDir above — then $HOME/.claude and each ~/.claude-NAME
-	// that Claude Code has used. The driver picks the destination's from
-	// this list.
+	// first — ConfigDir above — then the profiles the host's own
+	// claude-profile lists (`claude-profile list --json`: a directory
+	// anywhere, under the name its configuration gives it, and none it
+	// hides), or without claude-profile $HOME/.claude and each
+	// ~/.claude-NAME that Claude Code has used. The names are that
+	// host's: the driver picks the destination's from this list, and
+	// matches profiles between hosts by the names in it.
 	Profiles []session.Profile `json:"profiles,omitempty"`
 	// HasClaudeProfile says claude-profile is installed here.
 	HasClaudeProfile bool `json:"has_claude_profile,omitempty"`

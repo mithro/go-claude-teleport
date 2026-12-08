@@ -60,24 +60,31 @@ var profileOps = map[string]handler{
 // The directory comes from the driver, which on the destination means
 // from the other host. It is therefore only ever one this host already
 // has (session.Paths.KnownConfigDir): the one its own environment named,
-// $HOME/.claude, or a ~/.claude-NAME that Claude Code has used. Accepting
-// any path would let a source decide where a destination writes "session
-// files", which every other destination-side check exists to prevent.
+// $HOME/.claude, a ~/.claude-NAME that Claude Code has used, or whatever
+// this host's own claude-profile lists as a profile, wherever it is.
+// Accepting any path would let a source decide where a destination writes
+// "session files", which every other destination-side check exists to
+// prevent.
+//
+// A profile that claude-profile hides (ignore_profiles) is not offered, but
+// it is accepted here: the gate asks whether the directory is a Claude config dir of
+// this host, and it still is (see KnownConfigDir for the argument).
 func (l *Local) UseConfigDir(ctx context.Context, dir string) error {
 	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return &Error{Code: "usage", Message: fmt.Sprintf("use-config-dir: %q is not an absolute, clean path", dir)}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	known := false
-	for _, p := range l.allPathsLocked() {
-		if filepath.Clean(p.ConfigDir) == dir {
-			known = true
+	if dir != filepath.Clean(l.base.ConfigDir) && !l.paths.KnownConfigDir(dir) {
+		msg := fmt.Sprintf("%s is not a Claude config dir on %s (known: %s); a profile must exist — be one `claude-profile list` shows there, or a ~/.claude-NAME Claude Code has used — before a session can be put in it",
+			dir, l.Hostname, session.ProfileLabels(l.allProfilesLocked()))
+		// The one place a claude-profile that could not be asked on THIS
+		// host can be said to a driver on another: the refusal it most
+		// likely caused.
+		if w := l.base.Profiles.Listing().Warning; w != "" {
+			msg += ". Note: " + w
 		}
-	}
-	if !known {
-		return &Error{Code: "refused", Message: fmt.Sprintf("%s is not a Claude config dir on %s (known: %s); a profile must exist — and have been used by Claude Code — before a session can be put in it",
-			dir, l.Hostname, session.ProfileLabels(profilesOf(l.allPathsLocked())))}
+		return &Error{Code: "refused", Message: msg}
 	}
 	if dir == filepath.Clean(l.base.ConfigDir) {
 		l.paths = l.base // exactly as the environment had it
@@ -103,15 +110,20 @@ func (l *Local) allPathsLocked() []session.Paths {
 func (l *Local) allProfiles() []session.Profile {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return profilesOf(l.allPathsLocked())
+	return l.allProfilesLocked()
 }
 
-func profilesOf(all []session.Paths) []session.Profile {
-	out := make([]session.Profile, 0, len(all))
-	for _, p := range all {
-		out = append(out, p.Profile())
+// allProfilesLocked is every profile of this host under every name it has
+// (session.Paths.AllProfiles: one directory can have two), plus the config
+// dir the endpoint was created with. l.mu must be held.
+func (l *Local) allProfilesLocked() []session.Profile {
+	out := l.paths.AllProfiles()
+	for _, p := range out {
+		if filepath.Clean(p.Dir) == filepath.Clean(l.base.ConfigDir) {
+			return out
+		}
 	}
-	return out
+	return append(out, l.base.Profile())
 }
 
 // LocateSession lists the config dirs on this host holding a transcript

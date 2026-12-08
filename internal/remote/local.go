@@ -61,8 +61,11 @@ type Local struct {
 	opts             LocalOptions
 	Hostname         string
 
-	mu       sync.Mutex
-	freezers map[int]*procx.Freezer
+	mu sync.Mutex
+	// profilesWarned: the warning about a claude-profile that could not
+	// be asked is logged once per endpoint, not once per Hello.
+	profilesWarned sync.Once
+	freezers       map[int]*procx.Freezer
 
 	// procs scans the process table (opts.ProcRoot); shared by the tmux
 	// and Claude ops so a poll loop's every iteration rescans fresh.
@@ -105,6 +108,16 @@ func (l *Local) Hello(ctx context.Context) (HostInfo, error) {
 	_, ok := resolveExe("claude-resume", l.paths.Home)
 	info.HasClaudeResume = ok
 	info.Profiles = l.allProfiles()
+	// A claude-profile that is installed but could not be asked changes
+	// which profiles this host reports (the naming pattern only). Say so
+	// once, where the person running this process reads: on the driving
+	// host that is their terminal. A helper's stderr is not relayed, so
+	// for the other host it is `claude-teleport doctor` there that tells.
+	l.profilesWarned.Do(func() {
+		if w := l.base.Profiles.Listing().Warning; w != "" {
+			l.opts.Logf("warning: %s", w)
+		}
+	})
 	profilePath, hasProfile := resolveExe("claude-profile", l.paths.Home)
 	info.HasClaudeProfile = hasProfile
 	if claudePath, ok := resolveExe("claude", l.paths.Home); ok {
