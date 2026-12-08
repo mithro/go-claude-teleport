@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -34,7 +33,7 @@ func (s *selectorTmux) Close() error { return nil }
 // machine plainly running tmux, and `list` could not see a suspended session
 // in any pane.
 func TestAppProbeSpansLocalServers(t *testing.T) {
-	dir := testsock.Dir(t, len("main"))
+	tmuxTmpdir, dir := fakeTmuxDir(t, "main")
 	sock := filepath.Join(dir, "main")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -56,7 +55,7 @@ func TestAppProbeSpansLocalServers(t *testing.T) {
 	}
 	t.Cleanup(func() { tmuxx.Dial = restore })
 
-	a := &app{env: map[string]string{"HOME": t.TempDir(), "TMUX_TMPDIR": dir}, logf: t.Logf}
+	a := &app{env: map[string]string{"HOME": t.TempDir(), "TMUX_TMPDIR": tmuxTmpdir}, logf: t.Logf}
 	p := a.probe()
 	if p == nil {
 		t.Fatal("probe is nil with a live tmux server present")

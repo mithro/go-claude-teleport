@@ -14,6 +14,18 @@ import (
 // Dial is the liveness probe FindServer uses; tests replace it.
 var Dial Dialer = DialControl
 
+// SocketDir is the directory tmux keeps its servers' sockets in: tmux-<uid>
+// under tmuxTmpdir, the value of $TMUX_TMPDIR, or under /tmp when that is
+// unset or empty. $TMUX_TMPDIR is the PARENT of that directory, not the
+// directory itself: `TMUX_TMPDIR=/x tmux -L work` binds /x/tmux-<uid>/work
+// (tmux(1), "-L socket-name" and ENVIRONMENT; tmux.c make_label).
+func SocketDir(tmuxTmpdir string, uid int) string {
+	if tmuxTmpdir == "" {
+		tmuxTmpdir = "/tmp"
+	}
+	return filepath.Join(tmuxTmpdir, fmt.Sprintf("tmux-%d", uid))
+}
+
 // ListServers returns the socket paths under socketDir (sorted). A missing
 // directory means no servers.
 func ListServers(socketDir string) ([]string, error) {

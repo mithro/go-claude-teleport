@@ -157,14 +157,26 @@ func serverLocalOptions(ctx context.Context, env []string, logf func(string, ...
 	}
 }
 
-// tmuxSocketDir resolves $TMUX_TMPDIR, defaulting to /tmp/tmux-<uid> when
-// unset (internal/cli is the one place allowed to read this).
+// tmuxSocketDir is where this user's tmux servers keep their sockets:
+// $TMUX_TMPDIR/tmux-<uid>, or /tmp/tmux-<uid> when $TMUX_TMPDIR is unset
+// (internal/cli is the one place allowed to read it; tmuxx.SocketDir has
+// the layout). Every tmux discovery this package does starts here, with
+// the environment it was given.
 func tmuxSocketDir(env []string) string {
-	if d := envValue(env, "TMUX_TMPDIR"); d != "" {
-		return d
+	if tmuxTestEnv != nil {
+		env = tmuxTestEnv(env)
 	}
-	return fmt.Sprintf("/tmp/tmux-%d", os.Getuid())
+	return tmuxx.SocketDir(envValue(env, "TMUX_TMPDIR"), os.Getuid())
 }
+
+// tmuxTestEnv is nil outside this package's tests. Most of them hand Main
+// an environment of two or three variables, and with no $TMUX_TMPDIR in it
+// discovery would look in /tmp/tmux-<uid> and attach to every tmux server
+// the developer has running. The package's TestMain sets this to a function
+// that gives such an environment the test binary's own private
+// $TMUX_TMPDIR, and panics on one that still leads to a server no test
+// started.
+var tmuxTestEnv func(env []string) []string
 
 // loadSSHConfig reads and decodes ~/.ssh/config for a run with these -o
 // overrides. It consumes the two options that steer the decode rather than
