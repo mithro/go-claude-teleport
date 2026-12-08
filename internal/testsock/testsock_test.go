@@ -8,6 +8,29 @@ import (
 	"testing"
 )
 
+// shortBase is a private directory under one of the short bases Dir itself
+// falls back to, removed when the test ends. Without one there is nothing
+// to test with: that is a skip, and under CI a failure (as for Dir).
+func shortBase(t *testing.T) string {
+	t.Helper()
+	var tried []string
+	for _, base := range bases() {
+		d, err := os.MkdirTemp(base, "ct-test-")
+		if err != nil {
+			tried = append(tried, err.Error())
+			continue
+		}
+		t.Cleanup(func() { os.RemoveAll(d) })
+		return d
+	}
+	msg := "no short directory to test in; set $XDG_RUNTIME_DIR to a short private directory; tried: " + strings.Join(tried, "; ")
+	if os.Getenv("CI") == "true" {
+		t.Fatal(msg)
+	}
+	t.Skip(msg)
+	return ""
+}
+
 // longTmpdir points $TMPDIR at a directory whose path alone is longer than
 // a socket path may be, as a developer's or a CI runner's $TMPDIR can be.
 func longTmpdir(t *testing.T) string {
@@ -41,24 +64,31 @@ func listen(t *testing.T, path string) {
 	ln.Close()
 }
 
-func TestDirUsesTheTestTempDirWhenItIsShort(t *testing.T) {
-	setTmpdir(t, "/tmp")
-	var dir string
-	t.Run("x", func(t *testing.T) {
-		dir = Dir(t, len("s"))
-		if !strings.HasPrefix(dir, "/tmp/Test") {
-			t.Errorf("Dir = %s, want the test's own temp directory", dir)
-		}
-		listen(t, filepath.Join(dir, "s"))
-	})
+func gone(t *testing.T, dir string) {
+	t.Helper()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("%s outlived its test: %v", dir, err)
 	}
 }
 
+func TestDirUsesTheTestTempDirWhenItIsShort(t *testing.T) {
+	short := shortBase(t)
+	setTmpdir(t, short)
+	var dir string
+	t.Run("x", func(t *testing.T) {
+		dir = Dir(t, len("s"))
+		if !strings.HasPrefix(dir, short+"/Test") {
+			t.Errorf("Dir = %s, want the test's own temp directory under %s", dir, short)
+		}
+		listen(t, filepath.Join(dir, "s"))
+	})
+	gone(t, dir)
+}
+
 func TestDirIsShortUnderALongTmpdir(t *testing.T) {
+	shortBase(t) // skips where Dir itself would
 	long := longTmpdir(t)
-	const name = "claude-teleport-test-1234567"
+	const name = "tmux-4294967295/claude-teleport-test-1234567"
 	var dir string
 	t.Run("x", func(t *testing.T) {
 		if d := t.TempDir(); !strings.HasPrefix(d, long) {
@@ -68,6 +98,9 @@ func TestDirIsShortUnderALongTmpdir(t *testing.T) {
 		if strings.HasPrefix(dir, long) || len(dir)+1+len(name) > MaxPath {
 			t.Fatalf("Dir = %s (%d bytes), want a short directory outside $TMPDIR", dir, len(dir))
 		}
+		if strings.HasPrefix(dir, "/tmp/") || strings.HasPrefix(dir, "/var/tmp/") {
+			t.Fatalf("Dir = %s: /tmp is not for this", dir)
+		}
 		fi, err := os.Stat(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -76,6 +109,10 @@ func TestDirIsShortUnderALongTmpdir(t *testing.T) {
 			t.Errorf("mode of %s = %o, want 700", dir, fi.Mode().Perm())
 		}
 		// A socket left behind must go with the directory.
+		sub := filepath.Join(dir, filepath.Dir(name))
+		if err := os.Mkdir(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		ln, err := net.Listen("unix", filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
@@ -83,14 +120,12 @@ func TestDirIsShortUnderALongTmpdir(t *testing.T) {
 		ln.(*net.UnixListener).SetUnlinkOnClose(false)
 		ln.Close()
 	})
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Errorf("%s outlived its test: %v", dir, err)
-	}
+	gone(t, dir)
 }
 
 func TestPickSkipsUnusableBases(t *testing.T) {
+	short := shortBase(t)
 	long := longTmpdir(t)
-	short := "/tmp"
 	missing := filepath.Join(long, "missing")
 	var dir string
 	t.Run("x", func(t *testing.T) {
@@ -103,9 +138,7 @@ func TestPickSkipsUnusableBases(t *testing.T) {
 			t.Errorf("tried = %q, want the test temp dir, the missing base and the long base", tried)
 		}
 	})
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Errorf("%s outlived its test: %v", dir, err)
-	}
+	gone(t, dir)
 	left, err := os.ReadDir(long)
 	if err != nil {
 		t.Fatal(err)
@@ -130,4 +163,14 @@ func TestPickReportsWhatItTried(t *testing.T) {
 			t.Errorf("tried = %q, want the test temp dir and the long base once", tried)
 		}
 	})
+}
+
+// /tmp is the repository owner's to keep clean: the fallback never names it.
+func TestBasesNeverNameTmp(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "relative/is/ignored")
+	for _, b := range bases() {
+		if b == "/tmp" || b == "/var/tmp" || !filepath.IsAbs(b) {
+			t.Errorf("bases() has %q", b)
+		}
+	}
 }

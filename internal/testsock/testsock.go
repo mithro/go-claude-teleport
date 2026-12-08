@@ -28,14 +28,22 @@ const MaxPath = 103
 //
 // The test's own temp directory is used when it is short enough, which it
 // is on a default $TMPDIR. Otherwise a directory is made under the first of
-// $XDG_RUNTIME_DIR, /run/user/<uid>, /tmp and /var/tmp that is writable and
-// gives a short enough path. The test is skipped, naming what was tried,
-// only when none of them does.
+// $XDG_RUNTIME_DIR and /run/user/<uid> that is writable and gives a short
+// enough path. Nothing else is tried: /tmp in particular is not this
+// package's to write in.
+//
+// When none of them does, the test is skipped, naming what was tried. Under
+// CI ($CI is "true") it fails instead, so that a runner without a short
+// directory cannot quietly stop running these tests.
 func Dir(t testing.TB, nameLen int) string {
 	t.Helper()
 	dir, tried := pick(t, nameLen, bases())
 	if dir == "" {
-		t.Skipf("no directory short enough for a unix socket (a %d byte name, a path of at most %d bytes); tried: %s", nameLen, MaxPath, strings.Join(tried, "; "))
+		msg := fmt.Sprintf("no directory short enough for a unix socket (a %d byte name, a path of at most %d bytes); set $XDG_RUNTIME_DIR to a short private directory; tried: %s", nameLen, MaxPath, strings.Join(tried, "; "))
+		if os.Getenv("CI") == "true" {
+			t.Fatal(msg)
+		}
+		t.Skip(msg)
 	}
 	return dir
 }
@@ -46,7 +54,7 @@ func bases() []string {
 	if d := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
 		out = append(out, filepath.Clean(d))
 	}
-	return append(out, fmt.Sprintf("/run/user/%d", os.Getuid()), "/tmp", "/var/tmp")
+	return append(out, fmt.Sprintf("/run/user/%d", os.Getuid()))
 }
 
 // fits reports whether a socket named with nameLen bytes can be bound in dir.
