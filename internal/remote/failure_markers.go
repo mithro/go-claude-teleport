@@ -55,8 +55,10 @@ const PlaceholderRejectedMarker = "rejected the command typed into it"
 // shows its conversation, either of which may be about this very error.
 // So only one line counts — the line DIRECTLY after the echoed command,
 // and only when it begins with the message: the rejection is the first
-// and only thing a rejecting claude-teleport prints. The caller must also
-// have found no live session (ConfirmClaude checks the registry first).
+// and only thing a rejecting claude-teleport prints. That line can still
+// be the first line of saved output, so the text alone is not enough: the
+// caller must also have found no live session and the pane back at its
+// shell (ConfirmClaude checks the registry, then Local.paneAtShell).
 //
 // Escape sequences are removed before matching: the capture keeps them,
 // and a shell with syntax highlighting (fish, zsh) colours the words of

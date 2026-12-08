@@ -78,8 +78,11 @@ func TestConfirmClaudeFailsAtOnceWhenThePlaceholderWasRejected(t *testing.T) {
 	f := &tmuxx.Fake{Replies: map[string][]string{`capture-pane -epJ -S - -t "%7"`: {
 		"$  'claude-teleport' 'placeholder' '--resume' '" + sid + "' '--config-dir' '/home/bob/.claude' '--export-config-dir' '--now'",
 		"claude-teleport: unknown flag: --export-config-dir", "$ "}}}
+	f.Replies[`list-panes -t "%7" -F "#{pane_pid}"`] = []string{"100"}
 	slept := 0
-	l := NewLocal(p, "x", LocalOptions{ProcRoot: fakeProcRoot(t, nil), Tmux: fakeDialer(f), Sleep: func(time.Duration) { slept++ }})
+	// The pane is back at its shell: the rejecting claude-teleport exited.
+	proc := fakeProcRoot(t, [][4]string{{"100", "1", "bash", "bash\x00"}})
+	l := NewLocal(p, "x", LocalOptions{ProcRoot: proc, Tmux: fakeDialer(f), Sleep: func(time.Duration) { slept++ }})
 	ref := &session.TmuxRef{SocketPath: "/s", Session: "work", WindowID: "@1", PaneID: "%7"}
 	_, err := l.ConfirmClaude(context.Background(), ref, session.ID(sid), time.Hour, false)
 	var re *Error
@@ -93,6 +96,40 @@ func TestConfirmClaudeFailsAtOnceWhenThePlaceholderWasRejected(t *testing.T) {
 	}
 	if slept != 0 {
 		t.Errorf("it polled %d times before giving up", slept)
+	}
+}
+
+// The placeholder was accepted and is printing the source pane's saved
+// output, whose FIRST line happens to be the rejection message (the
+// source session was about this very error). The placeholder is still the
+// pane's foreground and Claude has not registered yet: not a rejection —
+// the confirm keeps waiting, and succeeds once Claude registers.
+func TestConfirmClaudeDoesNotReadSavedOutputAsARejection(t *testing.T) {
+	p := testPaths(t)
+	proc := fakeProcRoot(t, [][4]string{
+		{"100", "1", "bash", "bash\x00"},
+		{"5150", "100", "claude-teleport", "claude-teleport\x00placeholder\x00--resume\x00" + sid + "\x00"}})
+	f := &tmuxx.Fake{Replies: map[string][]string{
+		`capture-pane -epJ -S - -t "%7"`: {
+			"$  'claude-teleport' 'placeholder' '--resume' '" + sid + "' '--saved-output' '/x/capture.txt' '--now'",
+			"claude-teleport: unknown flag: --export-config-dir", "$ make test"},
+		`capture-pane -epJ -t "%7"`:           {"$ make test"}, // the visible screen: no trust dialog
+		`list-panes -t "%7" -F "#{pane_pid}"`: {"100"}}}
+	polls := 0
+	l := NewLocal(p, "x", LocalOptions{ProcRoot: proc, Tmux: fakeDialer(f)})
+	l.opts.Sleep = func(time.Duration) {
+		// Three polls with nothing registered, then Claude is up.
+		if polls++; polls == 3 {
+			writeRegistry(t, p, 5150, "idle", "work:@1.%7")
+		}
+	}
+	ref := &session.TmuxRef{SocketPath: "/s", Session: "work", WindowID: "@1", PaneID: "%7"}
+	reg, err := l.ConfirmClaude(context.Background(), ref, session.ID(sid), time.Hour, false)
+	if err != nil || reg == nil || reg.PID != 5150 {
+		t.Fatalf("reg = %+v, err = %v (after %d polls)", reg, err, polls)
+	}
+	if polls < 3 {
+		t.Errorf("confirmed after %d polls; the registry entry was only written at the third", polls)
 	}
 }
 
