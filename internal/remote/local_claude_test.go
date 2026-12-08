@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -66,6 +67,32 @@ func TestConfirmClaudeSucceedsWhenIdleInOurPane(t *testing.T) {
 	}
 	if reg.PID != 5150 || reg.Status != "idle" {
 		t.Errorf("reg = %+v", reg)
+	}
+}
+
+// The claude-teleport on the pane's PATH is older and rejected the typed
+// placeholder: the rejection is on screen at the very first capture, and
+// the confirm must say so at once instead of waiting out the timeout.
+func TestConfirmClaudeFailsAtOnceWhenThePlaceholderWasRejected(t *testing.T) {
+	p := testPaths(t)
+	f := &tmuxx.Fake{Replies: map[string][]string{`capture-pane -epJ -S - -t "%7"`: {
+		"$  'claude-teleport' 'placeholder' '--resume' '" + sid + "' '--config-dir' '/home/bob/.claude' '--export-config-dir' '--now'",
+		"claude-teleport: unknown flag: --export-config-dir", "$ "}}}
+	slept := 0
+	l := NewLocal(p, "x", LocalOptions{ProcRoot: fakeProcRoot(t, nil), Tmux: fakeDialer(f), Sleep: func(time.Duration) { slept++ }})
+	ref := &session.TmuxRef{SocketPath: "/s", Session: "work", WindowID: "@1", PaneID: "%7"}
+	_, err := l.ConfirmClaude(context.Background(), ref, session.ID(sid), time.Hour, false)
+	var re *Error
+	if !errors.As(err, &re) || re.Code != "conflict" {
+		t.Fatalf("err = %v", err)
+	}
+	for _, w := range []string{"older version", "unknown flag: --export-config-dir", "Install the same version", "continue " + sid} {
+		if !strings.Contains(re.Message, w) {
+			t.Errorf("message lacks %q: %s", w, re.Message)
+		}
+	}
+	if slept != 0 {
+		t.Errorf("it polled %d times before giving up", slept)
 	}
 }
 

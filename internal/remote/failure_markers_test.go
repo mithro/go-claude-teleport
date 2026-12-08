@@ -68,3 +68,25 @@ func TestHasTrustPrompt(t *testing.T) {
 		t.Errorf("the trust dialog matched failure marker %q", m)
 	}
 }
+
+// An older claude-teleport on the pane's PATH rejects a flag of the
+// placeholder command line. Only the LAST typed command counts.
+func TestPlaceholderRejected(t *testing.T) {
+	typed := "$  'claude-teleport' 'placeholder' '--resume' 'x' '--config-dir' '/home/b/.claude' '--export-config-dir' '--now'\n"
+	rejected := "claude-teleport: unknown flag: --export-config-dir\n$ "
+	for _, c := range []struct {
+		name, text, want string
+	}{
+		{"rejected", typed + rejected, "unknown flag: --export-config-dir"},
+		{"an old one rejects --config-dir itself", typed + "claude-teleport: unknown flag: --config-dir\n", "unknown flag: --config-dir"},
+		{"just typed, nothing printed yet", typed, ""},
+		{"started fine", typed + "fakeclaude 2.1 session x\n> ", ""},
+		{"an earlier attempt was rejected, this one was not", typed + rejected + typed + "╭ Welcome ╮\n> ", ""},
+		{"the words alone, no typed command", "a transcript that says unknown flag: --export-config-dir\n", ""},
+	} {
+		got, ok := PlaceholderRejected(c.text)
+		if got != c.want || ok != (c.want != "") {
+			t.Errorf("%s: %q %v, want %q", c.name, got, ok, c.want)
+		}
+	}
+}

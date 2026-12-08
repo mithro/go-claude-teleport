@@ -13,6 +13,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
+	"github.com/mithro/go-claude-teleport/internal/version"
 )
 
 const confirmPoll = 250 * time.Millisecond
@@ -144,6 +145,10 @@ func (l *Local) ConfirmClaude(ctx context.Context, ref *session.TmuxRef, id sess
 			text, err := tmuxx.Capture(ctx, t, ref.PaneID)
 			if err != nil {
 				return nil, &Error{Code: "internal", Message: err.Error()}
+			}
+			if m, hit := PlaceholderRejected(string(text)); hit {
+				return nil, &Error{Code: "conflict", Message: fmt.Sprintf("the claude-teleport found on PATH in pane %s on %s %s (%q): it is an older version than this one (%s). Install the same version on %s, then run claude-teleport continue %s",
+					tmuxx.RefString(ref), l.Hostname, PlaceholderRejectedMarker, m, version.Version, l.Hostname, id)}
 			}
 			if !haveMarkerBaseline {
 				markerBaseline, haveMarkerBaseline = text, true

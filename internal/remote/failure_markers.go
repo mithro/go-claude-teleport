@@ -29,6 +29,49 @@ func HasFailureMarker(text string) (string, bool) {
 	return "", false
 }
 
+// placeholderEcho is how the placeholder command line reads in a pane
+// once typed: tmuxx.TypeCommand quotes every word.
+const placeholderEcho = "'claude-teleport' 'placeholder'"
+
+// placeholderFlagErrors are what an OLDER claude-teleport on the pane's
+// PATH prints (and exits 2) when the placeholder command line carries a
+// flag it does not have. The pane's claude-teleport is found through that
+// pane's PATH and need not be the helper whose version was checked.
+var placeholderFlagErrors = []string{
+	"unknown flag: --export-config-dir",
+	"unknown flag: --config-dir",
+}
+
+// PlaceholderRejectedMarker is in the ConfirmClaude error raised for it;
+// internal/cli matches on it so the hint does not send the reader looking
+// for a login problem.
+const PlaceholderRejectedMarker = "rejected the command typed into it"
+
+// PlaceholderRejected reports whether the LAST placeholder command typed
+// into the pane was rejected by the claude-teleport installed there, and
+// with which message. Nothing starts in that case, so waiting out the
+// start timeout cannot help.
+//
+// Unlike the Claude failure markers this looks at the whole capture, not
+// only at output newer than the confirm's baseline: the rejection is
+// printed within milliseconds of the keystroke and is usually already on
+// screen at the first capture. It is tied to the last time the command
+// was typed instead, so an earlier attempt's rejection further up the
+// scrollback (before claude-teleport was upgraded there) is not read as
+// this one's.
+func PlaceholderRejected(text string) (string, bool) {
+	i := strings.LastIndex(text, placeholderEcho)
+	if i < 0 {
+		return "", false
+	}
+	for _, m := range placeholderFlagErrors {
+		if strings.Contains(text[i:], m) {
+			return m, true
+		}
+	}
+	return "", false
+}
+
 // TrustPromptMarkers are the phrases of Claude Code's first-run trust
 // dialog ("Quick safety check: Is this a project you created or one you
 // trust? … ❯ No, exit / Yes, I trust this folder"), captured verbatim from
