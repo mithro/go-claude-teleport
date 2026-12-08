@@ -66,11 +66,13 @@ func fits(dir string, nameLen int) bool {
 // candidate is usable.
 func pick(t testing.TB, nameLen int, bases []string) (dir string, tried []string) {
 	t.Helper()
-	own := t.TempDir()
-	if fits(own, nameLen) {
-		return own, nil
+	tmp := t.TempDir()
+	if fits(tmp, nameLen) {
+		own(tmp)
+		t.Cleanup(func() { disown(tmp) })
+		return tmp, nil
 	}
-	tried = append(tried, fmt.Sprintf("%s (%d bytes)", own, len(own)))
+	tried = append(tried, fmt.Sprintf("%s (%d bytes)", tmp, len(tmp)))
 	seen := map[string]bool{}
 	for _, base := range bases {
 		if seen[base] {
@@ -87,7 +89,9 @@ func pick(t testing.TB, nameLen int, bases []string) (dir string, tried []string
 			tried = append(tried, fmt.Sprintf("%s (%d bytes)", d, len(d)))
 			continue
 		}
+		own(d)
 		t.Cleanup(func() {
+			disown(d)
 			if err := os.RemoveAll(d); err != nil {
 				t.Errorf("remove socket directory: %v", err)
 			}
