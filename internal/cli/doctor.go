@@ -62,7 +62,7 @@ func (a *app) localChecks() []check {
 	// projects/" is only a failure when no config dir on the host has any.
 	profiles := paths.AllProfiles()
 	var used []string
-	for _, q := range paths.AllPaths() {
+	for _, q := range paths.DistinctPaths() {
 		if fi, err := os.Stat(q.ProjectsDir()); err == nil && fi.IsDir() {
 			used = append(used, q.Profile().Label())
 		}
@@ -77,6 +77,7 @@ func (a *app) localChecks() []check {
 	if len(profiles) > 1 {
 		cs = append(cs, check{"profiles", fmt.Sprintf("%d config dirs: %s; with sessions: %s", len(profiles), session.ProfileLabels(profiles), strings.Join(used, ", ")), true})
 	}
+	cs = append(cs, profileSourceCheck(paths)...)
 	if lp, err := pathLookup("claude"); err == nil {
 		if real, rerr := filepath.EvalSymlinks(lp); rerr == nil && filepath.Base(real) == "claude-profile" {
 			cs = append(cs, check{"claude launcher", lp + " is claude-profile: it starts each session in its profile and keeps " + session.DefaultConfigDir(paths.Home) + " for Claude Desktop", true})
@@ -112,6 +113,23 @@ func (a *app) localChecks() []check {
 	sock := a.env["SSH_AUTH_SOCK"]
 	cs = append(cs, check{"SSH_AUTH_SOCK", sockDetail(sock), true})
 	return cs
+}
+
+// profileSourceCheck says where the list of profiles above came from:
+// this host's claude-profile (`claude-profile list --json`), or the
+// ~/.claude-NAME naming pattern. A claude-profile that is installed but
+// could not be asked is a WARNING and never a failure: claude-teleport
+// carries on with the naming pattern, and this is the place that says so.
+// Nothing is printed for a host without claude-profile.
+func profileSourceCheck(paths session.Paths) []check {
+	l := paths.Profiles.Listing()
+	switch {
+	case l.Warning != "":
+		return []check{{"profile source", "WARNING: " + l.Warning, true}}
+	case l.FromTool:
+		return []check{{"profile source", l.Tool + " list --json", true}}
+	}
+	return nil
 }
 
 func sockDetail(sock string) string {

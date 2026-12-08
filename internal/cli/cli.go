@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
+	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
 )
 
@@ -50,8 +51,11 @@ type app struct {
 	stdout    io.Writer
 	stderr    io.Writer
 	env       map[string]string
-	configDir string         // --config-dir (persistent flag)
-	flags     *teleportFlags // root flags incl. the persistent --json/-v/-q
+	configDir string // --config-dir (persistent flag)
+	// profiles asks this host's claude-profile for its profiles, at most
+	// once per run (profileSource).
+	profiles *session.ProfileSource
+	flags    *teleportFlags // root flags incl. the persistent --json/-v/-q
 
 	// Additions (Task 21): paths is resolved lazily by ensurePaths() (so
 	// commands that never need it, like `version`, still work with no
@@ -144,6 +148,21 @@ func nextHint(w io.Writer, id string) {
 // one that gets a pointer to --help appended.
 func helpPointer() string { return " (see 'claude-teleport --help')" }
 
+// profileSource is how this process asks the host's claude-profile which
+// directories are profiles: one source for the whole run, so however many
+// Paths are resolved the tool is started at most once, and only if a list
+// of profiles is needed at all.
+func (a *app) profileSource(home string) *session.ProfileSource {
+	if a.profiles == nil {
+		a.profiles = profileSourceFn(home, a.envSlice())
+	}
+	return a.profiles
+}
+
+// profileSourceFn is remote.ProfileSource; a variable so that tests do
+// not start whatever claude-profile the machine running them has.
+var profileSourceFn = remote.ProfileSource
+
 // resolvePaths computes the local session.Paths from HOME, CLAUDE_CONFIG_DIR
 // (overridden by --config-dir) and XDG_DATA_HOME.
 func (a *app) resolvePaths() (session.Paths, error) {
@@ -161,5 +180,7 @@ func (a *app) resolvePaths() (session.Paths, error) {
 	// variable is set, even to the default path. --config-dir counts as
 	// set — it names the config dir of a Claude Code that runs with the
 	// variable exported.
-	return session.NewPaths(home, cfg, a.env["XDG_DATA_HOME"], cfg != ""), nil
+	p := session.NewPaths(home, cfg, a.env["XDG_DATA_HOME"], cfg != "")
+	p.Profiles = a.profileSource(home)
+	return p, nil
 }

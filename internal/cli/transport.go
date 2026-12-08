@@ -42,7 +42,11 @@ func envPaths(env []string) (session.Paths, error) {
 	// slice cannot carry "set to empty" meaningfully — Claude Code treats
 	// an empty value as unset — so a non-empty value is exactly presence.
 	cfg := envValue(env, "CLAUDE_CONFIG_DIR")
-	return session.NewPaths(home, cfg, envValue(env, "XDG_DATA_HOME"), cfg != ""), nil
+	p := session.NewPaths(home, cfg, envValue(env, "XDG_DATA_HOME"), cfg != "")
+	// Which directories are profiles on this host is its claude-profile's
+	// to say; it is asked when (and if) the list is first needed.
+	p.Profiles = profileSourceFn(home, env)
+	return p, nil
 }
 
 // cmdEnv is how Plan 01's Main hands the env slice and stdio to commands:
