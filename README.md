@@ -436,6 +436,12 @@ deletes memory files, and it deletes only manifest entries this specific
 job recorded as installed, re-verifying each file's hash first, so anything
 touched since is left alone.
 
+When a transfer or pack stream fails on a remote host, the step's error
+carries what the helper there wrote to its stderr. That can be a line for
+every file, so only the end of it is kept: at most the last 16 KiB, after a
+note saying how many earlier bytes are not shown. The reason for the failure
+is the last thing the helper writes.
+
 The only existing file ever overwritten on the destination is an older copy
 of the *same* session's transcript when the incoming one extends it (a
 fast-forward — how teleporting back works). Anything else that already
