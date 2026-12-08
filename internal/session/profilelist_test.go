@@ -1,6 +1,8 @@
 package session
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,7 +52,7 @@ func TestParseProfileList(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Profile{
-		{Name: "default", Dir: "/home/a/.claude", Default: true},
+		{Name: "default", Dir: "/home/a/.claude", Default: true, Reserved: true},
 		{Name: "far", Dir: "/srv/claude/far"},
 		{Name: "me@example.com", Dir: "/home/a/.claude-me@example.com"},
 		{Name: "a_key_from_the_future", Dir: "/x"},
@@ -66,6 +68,18 @@ func TestParseProfileList(t *testing.T) {
 	}
 	if SkippedWarning("x", nil) != "" {
 		t.Error("nothing skipped is no warning")
+	}
+	// Names and directories come from a configuration file and go to a
+	// terminal: nothing in them may reach it raw.
+	_, skipped, err = ParseProfileList([]byte(`{"profiles": [{"name": "evil\u001b[31m\nname", "dir": "rel\u0007\u001b]0;t\u0007"}, {"name": "", "dir": "/x\ny"}]}`), "/home/a")
+	if err != nil || len(skipped) != 2 {
+		t.Fatalf("skipped %q, %v", skipped, err)
+	}
+	if w := SkippedWarning("tool", skipped); strings.ContainsAny(w, "\x1b\x07\n") || !strings.Contains(w, `\x1b[31m\nname`) {
+		t.Errorf("control characters must be escaped: %q", w)
+	}
+	if p := Printable(strings.Repeat("é", 300)); len(p) > 210 {
+		t.Errorf("Printable must bound its length: %d bytes", len(p))
 	}
 
 	// No profiles at all is an answer.
@@ -324,5 +338,183 @@ func TestNameOfDir(t *testing.T) {
 	}
 	if got := NameOfDir(nil, "/home/a", "/home/a/.claude-work"); got != "work" {
 		t.Errorf("without a list: %q", got)
+	}
+}
+
+// claude-profile does not validate extra_profiles, and the list decides
+// where session files may be written: an entry outside the naming pattern
+// must be a real, separate directory.
+func TestVetProfileList(t *testing.T) {
+	home, _ := profileHome(t, "work")
+	def, work := filepath.Join(home, ".claude"), filepath.Join(home, ".claude-work")
+	far := filepath.Join(home, "elsewhere", "far")
+	file := filepath.Join(home, "elsewhere", "a-file")
+	desk := filepath.Join(home, "elsewhere", "desk") // a symlink to ~/.claude
+	mustMkdir(t, far)
+	mustMkdir(t, filepath.Join(far, "nested"))
+	mustMkdir(t, filepath.Join(def, "sub"))
+	mustMkdir(t, filepath.Join(work, "inner"))
+	mustWrite(t, file, "x")
+	if err := os.Symlink(def, desk); err != nil {
+		t.Fatal(err)
+	}
+	in := []Profile{
+		{Name: "default", Dir: def, Default: true, Reserved: true},
+		{Name: "a-file", Dir: file},
+		{Name: "desk", Dir: desk, Reserved: true},
+		{Name: "desk-unflagged", Dir: desk}, // the same, had the tool not said so
+		{Name: "far", Dir: far},
+		{Name: "gone", Dir: filepath.Join(home, "not", "there")},
+		{Name: "home", Dir: home},
+		{Name: "in-default", Dir: filepath.Join(def, "sub")},
+		{Name: "in-far", Dir: filepath.Join(far, "nested")},
+		{Name: "in-work", Dir: filepath.Join(work, "inner")},
+		{Name: "parent-of-home", Dir: filepath.Dir(home)},
+		{Name: "root", Dir: "/"},
+		{Name: "unused", Dir: filepath.Join(home, ".claude-unused")}, // fits the pattern: kept as listed
+		{Name: "work", Dir: work},
+		{Name: "work2", Dir: work}, // a second name for a profile is not "inside" it
+	}
+	kept, skipped := VetProfileList(home, in)
+	if got, want := names(kept), "default="+def+" far="+far+" unused="+filepath.Join(home, ".claude-unused")+" work="+work+" work2="+work; got != want {
+		t.Errorf("kept\n got  %s\n want %s", got, want)
+	}
+	if !kept[0].Reserved {
+		t.Error("the reserved flag of a kept profile must survive")
+	}
+	all := strings.Join(skipped, "\n")
+	for name, why := range map[string]string{
+		"a-file": "is not a directory", "desk": "reserved", "desk-unflagged": "reserved", "gone": "does not exist",
+		"home": "home directory", "in-default": "reserved", "in-far": `inside the directory of profile "far"`,
+		"in-work": `inside the directory of profile "work"`, "parent-of-home": "home directory", "root": "home directory",
+	} {
+		found := false
+		for _, s := range skipped {
+			found = found || strings.HasPrefix(s, `"`+name+`" `) && strings.Contains(s, why)
+		}
+		if !found {
+			t.Errorf("%s must be skipped saying %q:\n%s", name, why, all)
+		}
+	}
+	if len(skipped) != 10 {
+		t.Errorf("%d skipped, want 10:\n%s", len(skipped), all)
+	}
+}
+
+// The warning is said once, by whichever use of the list comes first, and
+// not at all when the first is doctor's (Quiet), which shows it itself.
+func TestProfileSourceWarnsOnceOnFirstUse(t *testing.T) {
+	bad := func() ProfileListing { return ProfileListing{Tool: "/x/claude-profile", Warning: "it failed"} }
+	var said []string
+	_, base := profileHome(t, "work")
+	base.Profiles = NewProfileSource(bad).WarnTo(func(w string) { said = append(said, w) })
+	if len(said) != 0 {
+		t.Fatal("warned before the list was needed")
+	}
+	base.AllProfiles()
+	base.KnownConfigDir("/x")
+	base.Profiles.Listing()
+	base.Profiles.Quiet()
+	if len(said) != 1 || said[0] != "it failed" {
+		t.Errorf("said %q, want the warning once", said)
+	}
+
+	said = nil
+	quiet := NewProfileSource(bad).WarnTo(func(w string) { said = append(said, w) })
+	if l := quiet.Quiet(); l.Warning != "it failed" {
+		t.Errorf("Quiet must still return the warning: %+v", l)
+	}
+	quiet.Listing()
+	if len(said) != 0 {
+		t.Errorf("a quiet first use must stay quiet: %q", said)
+	}
+
+	said = nil
+	NewProfileSource(func() ProfileListing { return ProfileListing{FromTool: true} }).WarnTo(func(w string) { said = append(said, w) }).Listing()
+	var none *ProfileSource
+	none.WarnTo(func(string) {}).Listing()
+	if len(said) != 0 {
+		t.Errorf("nothing to warn about: %q", said)
+	}
+}
+
+// ignore_profiles ["default"]: claude-profile leaves an existing ~/.claude
+// out of its list. A Paths rooted there only because nothing was named —
+// every remote helper — must not search or offer it; one that named it
+// (CLAUDE_CONFIG_DIR, --config-dir) has it as its own.
+func TestAHiddenDefaultIsNotSearchedUnlessNamed(t *testing.T) {
+	home, base := profileHome(t, "work")
+	def, work := filepath.Join(home, ".claude"), filepath.Join(home, ".claude-work")
+	base.Profiles = listed(home, "work", work)
+	putTranscript(t, def, "/w/p", profSID)
+
+	if !base.OwnHidden() {
+		t.Fatal("an unnamed ~/.claude that claude-profile leaves out is hidden")
+	}
+	if got := names(base.AllProfiles()); got != "work="+work {
+		t.Errorf("profiles = %s, want only work", got)
+	}
+	if got := base.AllPaths(); len(got) != 1 || got[0].ConfigDir != work {
+		t.Errorf("paths = %+v", got)
+	}
+	if located, err := LocateSession(base, profSID); err != nil || len(located) != 0 {
+		t.Errorf("a hidden default was searched: %+v %v", located, err)
+	}
+	if _, err := ResolveAcross(base, Selector{ID: profSID}, nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a session in a hidden default must not be found unasked: %v", err)
+	}
+	// A session in the one profile left is found although base is elsewhere.
+	putTranscript(t, work, "/w/q", profSID2)
+	if s, err := ResolveAcross(base, Selector{ID: profSID2}, nil); err != nil || s.Paths.ConfigDir != work {
+		t.Errorf("resolve in the only listed profile: %v %+v", err, s)
+	}
+	// The gate still takes the directory: it is a Claude config dir.
+	if !base.KnownConfigDir(def) {
+		t.Error("~/.claude named outright must be accepted")
+	}
+
+	named := NewPaths(home, def, "", true)
+	named.ProcRoot = base.ProcRoot
+	named.Profiles = base.Profiles
+	if named.OwnHidden() {
+		t.Error("a ~/.claude that was named is not hidden")
+	}
+	if got := named.AllProfiles(); len(got) != 2 || got[0].Dir != def || got[0].Name != "default" {
+		t.Errorf("named: %s", names(got))
+	}
+	if s, err := ResolveAcross(named, Selector{ID: profSID}, nil); err != nil || s.Paths.ConfigDir != def {
+		t.Errorf("named: %v %+v", err, s)
+	}
+
+	// Nothing listed and the default hidden: an error that says so.
+	base.Profiles = listed(home)
+	if _, err := ResolveAcross(base, Selector{ID: profSID}, nil); !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "--config-dir") {
+		t.Errorf("no config dir to search: %v", err)
+	}
+	// Without claude-profile nothing is ever hidden.
+	base.Profiles = nil
+	if base.OwnHidden() || len(base.AllProfiles()) != 2 {
+		t.Errorf("the naming pattern hides nothing: %s", names(base.AllProfiles()))
+	}
+}
+
+// Where claude-profile was not asked, "reserved" is worked out as it
+// works it out: a profile that is ~/.claude under another name.
+func TestReservedWithoutClaudeProfilesList(t *testing.T) {
+	home := t.TempDir()
+	work := filepath.Join(home, ".claude-work")
+	mustWrite(t, filepath.Join(work, ".claude.json"), "{}")
+	mustWrite(t, filepath.Join(home, ".claude-other", ".claude.json"), "{}")
+	if err := os.Symlink(work, filepath.Join(home, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	base := NewPaths(home, "", "", false)
+	for _, p := range base.AllProfiles() {
+		if want := p.Name == "work"; p.Reserved != want {
+			t.Errorf("profile %s: reserved = %v, want %v", p.Name, p.Reserved, want)
+		}
+	}
+	if pr := base.WithConfigDir(work).Profile(); !pr.Reserved {
+		t.Errorf("own profile: %+v", pr)
 	}
 }
