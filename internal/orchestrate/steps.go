@@ -557,6 +557,19 @@ func (r *runner) changedSinceInstall(m *transfer.Manifest, st map[int]transfer.S
 	return nil
 }
 
+// replacedWarning is the one line install prints when a `continue`
+// replaced files with newer copies from the source. Those copies arrived;
+// what the source CREATED since the transfer was planned did not, because
+// `continue` works from the file list made then. A replaced file that now
+// refers to a new one (a source file including a header added since)
+// leaves the destination's tree inconsistent, and nothing else says so.
+func replacedWarning(replaced int, host string) string {
+	if replaced == 0 {
+		return ""
+	}
+	return fmt.Sprintf("install: warning: %d file(s) on %s were replaced with newer copies from the source, but files CREATED on the source after the transfer was planned are not sent by `continue`: the tree on %s may be inconsistent (a replaced file can refer to one that did not arrive). To carry everything, abandon with --delete-destination-files and teleport again", replaced, host, host)
+}
+
 // someOf joins the first show names, and says how many more there are.
 func someOf(names []string, show int) string {
 	list := strings.Join(names[:min(len(names), show)], ", ")
@@ -778,6 +791,9 @@ func (r *runner) runInstall(ctx context.Context) error {
 	}
 	for _, id := range rep.UpdatedIDs {
 		r.logf("install: %s was installed by this job, is unchanged on the destination and is newer on the source; replaced with the source's copy", mustEntry(im, id).Dst)
+	}
+	if w := replacedWarning(len(rep.UpdatedIDs), r.p.DestInfo.Hostname); w != "" {
+		r.logf("%s", w)
 	}
 	r.logf("install: %d installed, %d already present, %d fast-forwarded, index merged %d, history +%d, project entry added %v, trust granted %v, memory copied %d (differs %d)",
 		rep.Installed, rep.SkippedSame, rep.FastForwarded, rep.IndexMerged, rep.HistoryAdded, rep.ProjectEntryAdded, rep.TrustGranted, len(rep.MemoryCopied), len(rep.MemoryDiffers))
