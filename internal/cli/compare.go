@@ -138,9 +138,13 @@ A remote <host> may hold several Claude config dirs (claude-profile's
 ~/.claude-NAME profiles). The one compared against is the one a teleport
 would put the session in: --dest-profile NAME or --dest-config-dir DIR if
 given, else (with --session) where that session already is on <host>, else
-the profile named like the local one, else the host's default. The first
-line of output names both directories and the reason; with --json it goes
-to stderr. A choice a teleport would refuse is refused here as well.`,
+the profile named like the local one, else the host's default. Both
+directories and the reason are named on stderr ("comparing ... here with
+... on <host> (why)"); stdout is the table or the JSON report. A choice a
+teleport would refuse is refused here as well (exit 3): against a host
+whose claude is claude-profile's launcher, where ~/.claude is reserved,
+that means --dest-profile NAME is needed unless a same-named profile or
+the session itself is already there.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
@@ -250,6 +254,9 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 	if destProfile != "" && destConfigDir != "" {
 		return Exit(ExitUsage, "--dest-profile and --dest-config-dir are mutually exclusive")
 	}
+	if destConfigDir != "" && !filepath.IsAbs(destConfigDir) {
+		return Exit(ExitUsage, "--dest-config-dir must be absolute, got %q", destConfigDir)
+	}
 	s, cwd, usage, err := a.resolveSessionCwdUsage(sel)
 	if err != nil {
 		return err
@@ -282,9 +289,6 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 	// against the same peer would.
 	if ri := rc.Info(); ri.Version != localInfo.Version {
 		return fail(ExitUnreachable, "claude-teleport version mismatch: here %s, %s %s — install the same version on both hosts", localInfo.Version, host, ri.Version)
-	}
-	if destConfigDir != "" && !filepath.IsAbs(destConfigDir) {
-		return Exit(ExitUsage, "--dest-config-dir must be absolute, got %q", destConfigDir)
 	}
 	// The config dir a teleport to this host would use, chosen the same
 	// way (orchestrate.ChooseDestConfigDir): asked for, else where the
@@ -321,15 +325,12 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 			return Exit(ExitRefused, "%s: %v", host, err)
 		}
 	}
-	// Which two directories were compared, and why that one over there:
-	// above the table, or on stderr when stdout is the JSON report.
-	compared := fmt.Sprintf("comparing %s here with %s on %s (%s)",
+	// Which two directories were compared, and why that one over there.
+	// On stderr in both modes: stdout is the table or the JSON report, as
+	// it was before there was a choice to explain, and whatever reads it
+	// keeps working.
+	fmt.Fprintf(a.stderr, "comparing %s here with %s on %s (%s)\n",
 		orchestrate.DescribeDir(p.Home, p.ConfigDir), orchestrate.DescribeDir(ri.Home, rc.Paths().ConfigDir), host, why)
-	if a.json() {
-		fmt.Fprintln(a.stderr, compared)
-	} else {
-		fmt.Fprintln(a.stdout, compared)
-	}
 	dst, err := rc.InventoryHost(ctx, dstCwd, rc.Info().ClaudeVersion)
 	if err != nil {
 		return Exit(ExitFailed, "%s inventory: %v", host, err)

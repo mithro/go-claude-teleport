@@ -30,7 +30,16 @@ func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
 		code := Main(args, strings.NewReader(""), &out, &errOut, localEnv)
 		return code, out.String(), errOut.String()
 	}
-	firstLine := func(s string) string { return strings.SplitN(s, "\n", 2)[0] }
+	// The line that says what was compared is on stderr; stdout is the
+	// table alone, as it always was.
+	said := func(stderr string) string {
+		for _, line := range strings.Split(stderr, "\n") {
+			if strings.HasPrefix(line, "comparing ") {
+				return line
+			}
+		}
+		return ""
+	}
 
 	// No session: this machine's default config dir, the host's default.
 	code, out, stderr := compare()
@@ -38,8 +47,8 @@ func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", code, out, stderr)
 	}
 	want := "comparing " + filepath.Join(localHome, ".claude") + " (profile default) here with " + filepath.Join(remoteHome, ".claude") + " (profile default) on " + target + " (the destination's own default)"
-	if firstLine(out) != want {
-		t.Errorf("first line:\n got %s\nwant %s", firstLine(out), want)
+	if said(stderr) != want || strings.Contains(out, "comparing ") {
+		t.Errorf("stderr:\n got %s\nwant %s\nstdout:\n%s", said(stderr), want, out)
 	}
 
 	// The session is in profile work here and nowhere there: same name.
@@ -48,8 +57,8 @@ func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", code, out, stderr)
 	}
 	for _, w := range []string{localWork + " (profile work) here", remoteWork + " (profile work) on " + target, "same name"} {
-		if !strings.Contains(firstLine(out), w) {
-			t.Errorf("first line lacks %q: %s", w, firstLine(out))
+		if !strings.Contains(said(stderr), w) {
+			t.Errorf("stderr lacks %q: %s", w, stderr)
 		}
 	}
 
@@ -61,16 +70,16 @@ func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", code, out, stderr)
 	}
 	for _, w := range []string{remotePcb + " (profile pcb) on " + target, "the session already exists there"} {
-		if !strings.Contains(firstLine(out), w) {
-			t.Errorf("first line lacks %q: %s", w, firstLine(out))
+		if !strings.Contains(said(stderr), w) {
+			t.Errorf("stderr lacks %q: %s", w, stderr)
 		}
 	}
 	// Without --session there is no session to look for.
-	if _, out, _ = compare("--config-dir", localWork); !strings.Contains(firstLine(out), remoteWork) {
-		t.Errorf("no session: the same-named profile, got: %s", firstLine(out))
+	if _, _, stderr = compare("--config-dir", localWork); !strings.Contains(said(stderr), remoteWork) {
+		t.Errorf("no session: the same-named profile, got: %s", stderr)
 	}
 
-	// --json: stdout stays the report, the line goes to stderr.
+	// --json: the same.
 	code, out, stderr = compare("--session", profB, "--json")
 	if code != ExitOK || !strings.HasPrefix(strings.TrimSpace(out), "{") || strings.Contains(out, "comparing") {
 		t.Errorf("--json: exit %d stdout %q", code, out)
@@ -94,7 +103,7 @@ func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
 	}
 	// Asked for, and where the session is: fine.
 	code, out, stderr = compare("--session", profB, "--dest-config-dir", remotePcb)
-	if code != ExitOK || !strings.Contains(firstLine(out), "asked for with --dest-config-dir") {
+	if code != ExitOK || !strings.Contains(said(stderr), "asked for with --dest-config-dir") {
 		t.Errorf("--dest-config-dir: exit %d\n%s%s", code, out, stderr)
 	}
 
