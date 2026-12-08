@@ -25,6 +25,9 @@ type (
 		IndexRel string `json:"index_rel"`
 		Tip      string `json:"tip"`
 		DestTip  string `json:"dest_tip"`
+		// Ignored is optional on the wire: left out it is "" (gitx.IgnoredAll),
+		// the summary of everything.
+		Ignored gitx.IgnoredScope `json:"ignored"`
 	}
 	tmuxSessionsArgs struct {
 		SocketPath string `json:"socket_path"`
@@ -102,7 +105,7 @@ var plan03Ops = map[string]handler{
 		if err != nil {
 			return nil, err
 		}
-		return ep.GitSourceFacts(ctx, v.MainDir, v.IndexRel, v.Tip, v.DestTip)
+		return ep.GitSourceFacts(ctx, v.MainDir, v.IndexRel, v.Tip, v.DestTip, v.Ignored)
 	},
 	OpTmuxSessions: func(ctx context.Context, ep Endpoint, a json.RawMessage) (any, error) {
 		v, err := decode[tmuxSessionsArgs](a)
@@ -187,9 +190,9 @@ func (c *Client) GitFiles(ctx context.Context, p *gitx.Plan, excludes []string, 
 	return out.Files, nil
 }
 
-func (c *Client) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string) (*gitx.SourceFacts, error) {
+func (c *Client) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string, ignored gitx.IgnoredScope) (*gitx.SourceFacts, error) {
 	var out gitx.SourceFacts
-	if err := c.call(ctx, OpGitSourceFacts, gitSourceFactsArgs{mainDir, indexRel, tip, destTip}, &out); err != nil {
+	if err := c.call(ctx, OpGitSourceFacts, gitSourceFactsArgs{mainDir, indexRel, tip, destTip, ignored}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -258,12 +258,11 @@ func (p *Plan) renderGitLeftBehind(w io.Writer) {
 	switch {
 	case g.Mode == gitx.ModeExistingMain:
 		remedy = "--include-ignored is inert in existing-main mode"
-		// The summary is made on the source before the mode is known, so
-		// it always covers the main checkout too. When only a linked
-		// worktree is being attached, the main checkout is not part of
-		// this transfer at all, and the line must not read as if it were.
+		// Only the session's checkout is moved in this mode, and Preflight
+		// asks the source to summarise only that (gitx.IgnoredSession) —
+		// the main checkout's ignored files are no part of this transfer.
 		if g.Linked {
-			subject = "gitignored files on the source (the main checkout and the session's worktree together)"
+			subject = "gitignored files in the session's worktree"
 		}
 	case p.Options.IncludeIgnored:
 		return

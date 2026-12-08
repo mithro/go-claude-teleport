@@ -112,13 +112,14 @@ type SourceFacts struct {
 	// What stays on the source (issue #22; see leftbehind.go). Preflight
 	// copies both into the Plan, which is what gets rendered and stored.
 	OtherWorktrees []OtherWorktree `json:"OtherWorktrees"` // linked worktrees other than the session's
-	Ignored        *IgnoredSummary `json:"Ignored"`        // gitignored, untracked content; nil only from a peer that predates it
+	Ignored        *IgnoredSummary `json:"Ignored"`        // gitignored, untracked content; nil when the caller asked for none (IgnoredNone)
 }
 
 // SourceFactsOf combines IsAncestor and StagedBlobsOf, and adds what the
 // transfer leaves behind on the source. A destTip the source does not have
-// is simply "not reachable" (a diverged branch).
-func SourceFactsOf(mainDir, indexRel, tip, destTip string) (*SourceFacts, error) {
+// is simply "not reachable" (a diverged branch). ignored is how much of
+// the gitignored content to summarise (IgnoredScope).
+func SourceFactsOf(mainDir, indexRel, tip, destTip string, ignored IgnoredScope) (*SourceFacts, error) {
 	f := &SourceFacts{}
 	if destTip != "" && destTip != tip {
 		ok, err := IsAncestor(mainDir, destTip, tip)
@@ -140,6 +141,6 @@ func SourceFactsOf(mainDir, indexRel, tip, destTip string) (*SourceFacts, error)
 	if f.OtherWorktrees, err = OtherWorktreesOf(filepath.Join(mainDir, ".git"), session); err != nil {
 		return nil, err
 	}
-	f.Ignored = IgnoredSummaryOf(mainDir, session)
+	f.Ignored = IgnoredSummaryOf(mainDir, session, ignored)
 	return f, nil
 }

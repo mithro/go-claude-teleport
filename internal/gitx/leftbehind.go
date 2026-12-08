@@ -48,9 +48,13 @@ var (
 	// otherWorktreeParallel worktrees are inspected at once, and each is
 	// given otherWorktreeTimeout: go-git's status reads the whole checkout
 	// and cannot be cancelled, so a slow one is abandoned (reported as
-	// timed out) rather than waited for.
+	// timed out) rather than waited for. An abandoned status keeps its
+	// place among the otherWorktreeParallel until it really finishes, so
+	// no more than that many ever run; otherWorktreesTimeout is what then
+	// bounds the whole listing, however many worktrees there are.
 	otherWorktreeParallel = 4
 	otherWorktreeTimeout  = 10 * time.Second
+	otherWorktreesTimeout = 30 * time.Second
 
 	// inspectOtherWorktree is (*OtherWorktree).inspect; a test replaces it
 	// with one that blocks.
@@ -101,6 +105,25 @@ type IgnoredSummary struct {
 	Error      string        `json:"Error"`      // why no summary could be made at all, "" when one was
 }
 
+// IgnoredScope says which checkouts an IgnoredSummary covers. The driver
+// chooses it once it knows what the plan can show, so the source does not
+// size a tree nobody will be told about — or one that is not part of the
+// transfer at all.
+type IgnoredScope string
+
+const (
+	// IgnoredAll: the main checkout and the session's worktree — what
+	// --include-ignored would add to a fresh-main transfer.
+	IgnoredAll IgnoredScope = ""
+	// IgnoredSession: only the checkout the session runs in. For a
+	// transfer into a repository that already exists on the destination,
+	// which moves that checkout and nothing else.
+	IgnoredSession IgnoredScope = "session"
+	// IgnoredNone: no summary (SourceFacts.Ignored stays nil). For a
+	// fresh-main transfer with --include-ignored, where the files travel.
+	IgnoredNone IgnoredScope = "none"
+)
+
 // maxIgnoredTop bounds IgnoredSummary.Top: the plan names the few paths
 // that account for the bulk (a virtualenv, node_modules, a build tree), not
 // every stray *.pyc.
@@ -140,8 +163,13 @@ func OtherWorktreesOf(commonDir, sessionName string) ([]OtherWorktree, error) {
 	// Each status reads a whole checkout, so they run side by side — but
 	// only a few at once: they compete for the same disk, and each holds
 	// its checkout's file list in memory.
-	var wg sync.WaitGroup
+	overall := make(chan struct{})
+	stop := time.AfterFunc(otherWorktreesTimeout, func() { close(overall) })
+	defer stop.Stop()
 	slots := make(chan struct{}, otherWorktreeParallel)
+	// Read once, here: the goroutines below may outlive this call.
+	inspect, timeout := inspectOtherWorktree, otherWorktreeTimeout
+	var wg sync.WaitGroup
 	for i := range out {
 		if out[i].StatusError != "" {
 			continue
@@ -149,28 +177,37 @@ func OtherWorktreesOf(commonDir, sessionName string) ([]OtherWorktree, error) {
 		wg.Add(1)
 		go func(ow *OtherWorktree) {
 			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			*ow = inspectWithin(*ow, otherWorktreeTimeout)
+			select {
+			case slots <- struct{}{}:
+				*ow = inspectWithin(*ow, inspect, timeout, overall, func() { <-slots })
+			case <-overall:
+				ow.StatusError = "not inspected: the plan's time budget for other worktrees ran out"
+			}
 		}(&out[i])
 	}
 	wg.Wait()
 	return out, nil
 }
 
-// inspectWithin is inspect with a deadline. go-git cannot be interrupted,
-// so on a timeout the inspection is left running in the background (the
-// helper process that asked is short-lived) and its result is dropped; the
-// worktree is reported as one whose status is not known.
-func inspectWithin(ow OtherWorktree, timeout time.Duration) OtherWorktree {
+// inspectWithin is inspect with two deadlines: its own timeout, and the
+// overall one for the whole listing. go-git cannot be interrupted, so when
+// either passes the status is left running and its result is dropped — it
+// only reads, so nothing is harmed by letting it finish — and the worktree
+// is reported as one whose status is not known. release is called when the
+// status has REALLY finished, not when it was given up on: an abandoned
+// one is still reading a checkout, and must keep counting against the
+// number allowed to run at once.
+func inspectWithin(ow OtherWorktree, inspect func(*OtherWorktree) error, timeout time.Duration, overall <-chan struct{}, release func()) OtherWorktree {
 	done := make(chan OtherWorktree, 1)
-	go func() {
-		w := ow
-		if err := inspectOtherWorktree(&w); err != nil {
+	// The worktree is passed by value: the goroutine must not share ow
+	// with the timeout branches below, which write to it.
+	go func(w OtherWorktree) {
+		defer release()
+		if err := inspect(&w); err != nil {
 			w.StatusError = err.Error()
 		}
 		done <- w
-	}()
+	}(ow)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -178,8 +215,10 @@ func inspectWithin(ow OtherWorktree, timeout time.Duration) OtherWorktree {
 		return w
 	case <-timer.C:
 		ow.StatusError = fmt.Sprintf("timed out after %s", timeout)
-		return ow
+	case <-overall:
+		ow.StatusError = "not finished when the plan's time budget for other worktrees ran out"
 	}
+	return ow
 }
 
 // inspect fills Branch, Head, Unborn and Uncommitted from the checkout at
@@ -267,25 +306,29 @@ func (b *walkBudget) spend() error {
 }
 
 // IgnoredSummaryOf sizes the gitignored, untracked content that a
-// fresh-main transfer of mainDir skips. sessionName names the linked
-// worktree the session runs in (as under .git/worktrees), "" when it runs
-// in the main checkout. It never fails: a problem is reported in the
-// summary's Error, and a tree too large for the budget in its Truncated.
+// transfer of mainDir skips, over the checkouts scope names (nil for
+// IgnoredNone). sessionName names the linked worktree the session runs in
+// (as under .git/worktrees), "" when it runs in the main checkout. It
+// never fails: a problem is reported in the summary's Error, and a tree
+// too large for the budget in its Truncated.
 //
 // It walks exactly as Files does — same matcher, same tracked-file rule,
 // same skipping of the other linked worktrees — so the numbers are what
 // --include-ignored would add, with one exception: --exclude patterns are
 // not known here, so an ignored path that is also excluded is still
 // counted.
-func IgnoredSummaryOf(mainDir, sessionName string) *IgnoredSummary {
+func IgnoredSummaryOf(mainDir, sessionName string, scope IgnoredScope) *IgnoredSummary {
+	if scope == IgnoredNone {
+		return nil
+	}
 	s := &IgnoredSummary{}
-	if err := s.collect(mainDir, sessionName); err != nil {
+	if err := s.collect(mainDir, sessionName, scope); err != nil {
 		return &IgnoredSummary{Error: err.Error()}
 	}
 	return s
 }
 
-func (s *IgnoredSummary) collect(mainDir, sessionName string) error {
+func (s *IgnoredSummary) collect(mainDir, sessionName string, scope IgnoredScope) error {
 	linked, err := linkedWorktrees(filepath.Join(mainDir, ".git"))
 	if err != nil {
 		return err
@@ -301,6 +344,9 @@ func (s *IgnoredSummary) collect(mainDir, sessionName string) error {
 	}
 	roots := []string{mainDir}
 	if dir, ok := linked[sessionName]; ok && sessionName != "" {
+		if scope == IgnoredSession {
+			roots = nil // the main checkout is not the session's
+		}
 		roots = append(roots, dir)
 	}
 	budget := newWalkBudget()

@@ -269,21 +269,21 @@ func TestRenderIgnoredSummaryTruncated(t *testing.T) {
 	}
 }
 
-// TestRenderIgnoredExistingMainLinkedNamesItsScope: the summary always
-// covers the main checkout, which an existing-main transfer of a linked
-// worktree does not touch; the line says what the figure covers instead of
-// implying it is all part of this transfer.
+// TestRenderIgnoredExistingMainLinkedNamesItsScope: an existing-main
+// transfer of a linked worktree moves that worktree only, and the summary
+// Preflight asks for covers only it; the line says so, so the figure is
+// not read as the whole repository's.
 func TestRenderIgnoredExistingMainLinkedNamesItsScope(t *testing.T) {
 	p := leftBehindPlan(gitx.ModeExistingMain)
 	p.Git.Linked = true
 	out := renderOf(p)
-	if !strings.Contains(out, "  gitignored files on the source (the main checkout and the session's worktree together) are NOT transferred: 1234 file(s), 17.5 MB") {
+	if !strings.Contains(out, "  gitignored files in the session's worktree are NOT transferred: 1234 file(s), 17.5 MB") {
 		t.Errorf("existing-main linked:\n%s", out)
 	}
 	p = leftBehindPlan(gitx.ModeFreshMain)
 	p.Git.Linked = true
 	if out := renderOf(p); !strings.Contains(out, "  gitignored files are NOT transferred: 1234 file(s)") {
-		t.Errorf("fresh-main linked (everything counted does travel with the flag):\n%s", out)
+		t.Errorf("fresh-main linked (the main checkout is counted too, and travels with the flag):\n%s", out)
 	}
 }
 

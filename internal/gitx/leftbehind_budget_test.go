@@ -39,13 +39,13 @@ func ignoredTreeFixture(t *testing.T, files int) string {
 // an exact-looking figure that is silently short, and never an error.
 func TestIgnoredSummaryOfStopsAtTheEntryBudget(t *testing.T) {
 	dir := ignoredTreeFixture(t, 200)
-	exact := IgnoredSummaryOf(dir, "")
+	exact := IgnoredSummaryOf(dir, "", IgnoredAll)
 	if exact.Truncated || exact.Error != "" || exact.Files != 200 || exact.Bytes != 2000 {
 		t.Fatalf("within budget: %+v", exact)
 	}
 
 	setBudgets(t, 50, 0)
-	got := IgnoredSummaryOf(dir, "")
+	got := IgnoredSummaryOf(dir, "", IgnoredAll)
 	if !got.Truncated || got.Error != "" {
 		t.Fatalf("over budget: %+v, want Truncated and no Error", got)
 	}
@@ -64,7 +64,7 @@ func TestIgnoredSummaryOfStopsAtTheEntryBudget(t *testing.T) {
 func TestIgnoredSummaryOfStopsAtTheTimeBudget(t *testing.T) {
 	dir := ignoredTreeFixture(t, 20)
 	setBudgets(t, 1_000_000, time.Nanosecond)
-	got := IgnoredSummaryOf(dir, "")
+	got := IgnoredSummaryOf(dir, "", IgnoredAll)
 	if !got.Truncated || got.Error != "" || got.Files != 0 {
 		t.Errorf("got %+v, want Truncated with nothing counted", got)
 	}
@@ -87,7 +87,7 @@ func TestIgnoredSummaryOfKeepsOnlyTheTopPaths(t *testing.T) {
 		total += int64(size)
 		writeFile(t, filepath.Join(dir, fmt.Sprintf("f%02d.log", i)), strings.Repeat("x", size))
 	}
-	got := IgnoredSummaryOf(dir, "")
+	got := IgnoredSummaryOf(dir, "", IgnoredAll)
 	if got.Files != n || got.Paths != n || got.Bytes != total || len(got.Top) != maxIgnoredTop {
 		t.Fatalf("summary = %+v", got)
 	}
@@ -95,6 +95,35 @@ func TestIgnoredSummaryOfKeepsOnlyTheTopPaths(t *testing.T) {
 		if p.Bytes != int64(n-i) {
 			t.Errorf("Top[%d] = %+v, want the file of %d bytes", i, p, n-i)
 		}
+	}
+}
+
+// blockInspections replaces inspectOtherWorktree with a stub that, for the
+// worktrees block names, waits until the test ends and then returns
+// WITHOUT touching the filesystem — the checkout is in a t.TempDir() that
+// is being removed by then. Every other worktree is inspected for real.
+//
+// The returned function must be called with the number of blocked
+// inspections that were started; it lets them go and waits for them, so no
+// goroutine of this test is still running when the next one starts.
+func blockInspections(t *testing.T, block func(path string) bool) (finish func(started int)) {
+	t.Helper()
+	release, exited := make(chan struct{}), make(chan struct{}, 64)
+	orig := inspectOtherWorktree
+	inspectOtherWorktree = func(ow *OtherWorktree) error {
+		if !block(ow.Path) {
+			return orig(ow)
+		}
+		<-release
+		exited <- struct{}{}
+		return nil
+	}
+	return func(started int) {
+		close(release)
+		for i := 0; i < started; i++ {
+			<-exited
+		}
+		inspectOtherWorktree = orig
 	}
 }
 
@@ -109,17 +138,11 @@ func TestOtherWorktreesOfTimesOutASlowWorktree(t *testing.T) {
 	slow := addWorktree(t, dir, "slow")
 	writeFile(t, filepath.Join(fast, "wip.txt"), "uncommitted\n")
 
-	release := make(chan struct{})
-	defer close(release) // let the abandoned inspection finish
-	origInspect, origTimeout := inspectOtherWorktree, otherWorktreeTimeout
-	t.Cleanup(func() { inspectOtherWorktree, otherWorktreeTimeout = origInspect, origTimeout })
+	origTimeout := otherWorktreeTimeout
 	otherWorktreeTimeout = 50 * time.Millisecond
-	inspectOtherWorktree = func(ow *OtherWorktree) error {
-		if ow.Path == slow {
-			<-release
-		}
-		return origInspect(ow)
-	}
+	finish := blockInspections(t, func(path string) bool { return path == slow })
+	// Two worktrees and four slots: the slow one's inspection always starts.
+	defer func() { finish(1); otherWorktreeTimeout = origTimeout }()
 
 	got, err := OtherWorktreesOf(filepath.Join(dir, ".git"), "")
 	if err != nil {
@@ -136,6 +159,58 @@ func TestOtherWorktreesOfTimesOutASlowWorktree(t *testing.T) {
 	}
 }
 
+// TestOtherWorktreesOfStopsAtTheOverallBudget: however many worktrees
+// there are, the listing as a whole ends at otherWorktreesTimeout. An
+// abandoned inspection keeps its slot — it is still reading a checkout —
+// so with one slot and every status hanging, exactly one was started and
+// the rest never were; all are still listed, each saying which.
+func TestOtherWorktreesOfStopsAtTheOverallBudget(t *testing.T) {
+	dir := t.TempDir()
+	initRepo(t, dir)
+	const n = 5
+	for i := 0; i < n; i++ {
+		addWorktree(t, dir, fmt.Sprintf("w%d", i))
+	}
+	origParallel, origEach, origAll := otherWorktreeParallel, otherWorktreeTimeout, otherWorktreesTimeout
+	otherWorktreeParallel, otherWorktreeTimeout, otherWorktreesTimeout = 1, time.Hour, 100*time.Millisecond
+	finish := blockInspections(t, func(string) bool { return true })
+	started := 0
+	defer func() {
+		finish(started)
+		otherWorktreeParallel, otherWorktreeTimeout, otherWorktreesTimeout = origParallel, origEach, origAll
+	}()
+
+	begin := time.Now()
+	got, err := OtherWorktreesOf(filepath.Join(dir, ".git"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(begin); took > 10*time.Second {
+		t.Errorf("listing took %s with a 100ms overall budget", took)
+	}
+	if len(got) != n {
+		t.Fatalf("got %d worktrees, want all %d listed: %+v", len(got), n, got)
+	}
+	notStarted := 0
+	for _, ow := range got {
+		switch ow.StatusError {
+		case "not finished when the plan's time budget for other worktrees ran out":
+			started++
+		case "not inspected: the plan's time budget for other worktrees ran out":
+			notStarted++
+		default:
+			t.Errorf("worktree = %+v, want one of the two over-budget reasons", ow)
+		}
+	}
+	// One slot, never freed by the hanging status: at most one started.
+	// (None at all is possible only if the budget ran out before any
+	// goroutine was scheduled, which 100ms makes vanishingly unlikely but
+	// is not wrong.)
+	if started > 1 || started+notStarted != n {
+		t.Errorf("%d started, %d never started; want at most 1 started of %d", started, notStarted, n)
+	}
+}
+
 // TestOtherWorktreesOfInspectsAFewAtOnce: the inspections overlap (they
 // are not one after another) but never more than otherWorktreeParallel run
 // together.
@@ -147,7 +222,7 @@ func TestOtherWorktreesOfInspectsAFewAtOnce(t *testing.T) {
 		addWorktree(t, dir, fmt.Sprintf("w%d", i))
 	}
 	origInspect, origParallel := inspectOtherWorktree, otherWorktreeParallel
-	t.Cleanup(func() { inspectOtherWorktree, otherWorktreeParallel = origInspect, origParallel })
+	defer func() { inspectOtherWorktree, otherWorktreeParallel = origInspect, origParallel }()
 	otherWorktreeParallel = 2
 
 	// Every inspection waits until two are in flight (or all have started),

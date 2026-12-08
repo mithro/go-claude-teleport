@@ -142,7 +142,20 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 		if gi.IsLinked {
 			indexRel = ".git/worktrees/" + gi.WorktreeName + "/index"
 		}
-		facts, err := src.GitSourceFacts(ctx, gi.MainDir, indexRel, gi.Head, ds.BranchTip)
+		// How much gitignored content the source should size depends on
+		// what the plan will be able to say about it, which is known
+		// here: with the repository already on the destination only the
+		// session's checkout is being moved, and a fresh-main transfer
+		// with --include-ignored sends the files, leaving nothing to
+		// report (and no reason to walk them twice).
+		ignored := gitx.IgnoredAll
+		switch {
+		case ds.MainExists:
+			ignored = gitx.IgnoredSession
+		case o.IncludeIgnored:
+			ignored = gitx.IgnoredNone
+		}
+		facts, err := src.GitSourceFacts(ctx, gi.MainDir, indexRel, gi.Head, ds.BranchTip, ignored)
 		if err != nil {
 			return nil, err
 		}

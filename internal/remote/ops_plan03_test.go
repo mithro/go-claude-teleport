@@ -147,6 +147,19 @@ func TestServeGitSourceFactsOp(t *testing.T) {
 	if len(facts.StagedBlobs) != 0 {
 		t.Errorf("facts.StagedBlobs = %v, want none after a clean commit", facts.StagedBlobs)
 	}
+	// The ignored-content scope is an optional argument: left out, the
+	// summary is made (of nothing, here); "none" reaches the source and
+	// suppresses it.
+	if facts.Ignored == nil {
+		t.Errorf("facts.Ignored = nil, want a summary when no scope is given")
+	}
+	var none gitx.SourceFacts
+	if e := callOp(t, ep, OpGitSourceFacts, gitSourceFactsArgs{MainDir: repo, IndexRel: ".git/index", Tip: tip, DestTip: tip, Ignored: gitx.IgnoredNone}, &none); e != nil {
+		t.Fatal(e)
+	}
+	if none.Ignored != nil {
+		t.Errorf("facts.Ignored = %+v, want none for scope %q", none.Ignored, gitx.IgnoredNone)
+	}
 }
 
 // TestServeTmuxSessionsOp covers the "tmux-sessions" op against a fake
