@@ -74,6 +74,9 @@ type (
 	deleteInstalledArgs struct {
 		Manifest *transfer.Manifest `json:"manifest"`
 		IDs      []int              `json:"ids"`
+		// Moved: the session files were moved to another config dir on
+		// this host after the job installed them (protocol 7).
+		Moved *transfer.Moved `json:"moved,omitempty"`
 	}
 	deleteInstalledResult struct {
 		Deleted []string `json:"deleted"`
@@ -166,7 +169,7 @@ var plan03Ops = map[string]handler{
 		if err != nil {
 			return nil, err
 		}
-		deleted, err := ep.DeleteInstalled(ctx, v.Manifest, v.IDs)
+		deleted, err := ep.DeleteInstalled(ctx, v.Manifest, v.IDs, v.Moved)
 		return deleteInstalledResult{Deleted: deleted}, err
 	},
 	// R-P3-23i: the ONLY jobs a remote peer may ever ask this host to
@@ -251,9 +254,9 @@ func (c *Client) ListSessions(ctx context.Context) ([]SessionSummary, error) {
 	return out.Sessions, nil
 }
 
-func (c *Client) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int) ([]string, error) {
+func (c *Client) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int, moved *transfer.Moved) ([]string, error) {
 	var out deleteInstalledResult
-	if err := c.call(ctx, OpDeleteInstalled, deleteInstalledArgs{Manifest: m, IDs: ids}, &out); err != nil {
+	if err := c.call(ctx, OpDeleteInstalled, deleteInstalledArgs{Manifest: m, IDs: ids, Moved: moved}, &out); err != nil {
 		return nil, err
 	}
 	return out.Deleted, nil

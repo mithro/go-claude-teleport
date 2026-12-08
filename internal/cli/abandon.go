@@ -102,7 +102,9 @@ func newAbandonCmd(a *app) *cobra.Command {
 			if err := orchestrate.Bind(ctx, srcOnly, src, dst); err != nil {
 				return fail(ExitFailed, "%v", err)
 			}
+			dstBound := true
 			if err := orchestrate.Bind(ctx, dstOnly, src, dst); err != nil {
+				dstBound = false
 				fmt.Fprintf(a.stderr, "warning: %v\nwarning: carrying on without it: session files this job installed under %s cannot be checked or removed\n", err, p.Options.DestConfigDir)
 			}
 
@@ -117,6 +119,27 @@ func newAbandonCmd(a *app) *cobra.Command {
 				if live {
 					return fail(ExitRefused, "the destination session is still running on %s (pid %d); exit it there (/exit) and re-run `abandon %s --delete-destination-files`", p.DestInfo.Hostname, reg.PID, id.Short())
 				}
+				// The same question for the config dir the session was
+				// moved OUT of: files of the job's still there are deleted
+				// too. The destination asks it again itself
+				// (delete-installed) and is the authority; asking here
+				// refuses before staging is removed and the job is marked
+				// abandoned. A directory that is gone, or is not a config
+				// dir, cannot be asked and is left to the destination.
+				if mv := p.MovedDest(); mv != nil && dstBound {
+					if dst.UseConfigDir(ctx, mv.From) == nil {
+						reg, live, serr := dst.ClaudeStatus(ctx, session.ID(j.ID))
+						if berr := dst.UseConfigDir(ctx, mv.To); berr != nil {
+							return fail(ExitFailed, "%v", berr)
+						}
+						if serr != nil {
+							return fail(ExitFailed, "%v", serr)
+						}
+						if live {
+							return fail(ExitRefused, "the destination session is still running on %s in %s, where it was before it was moved (pid %d); exit it there (/exit) and re-run `abandon %s --delete-destination-files`", p.DestInfo.Hostname, mv.From, reg.PID, id.Short())
+						}
+					}
+				}
 			}
 
 			if err := dst.Cleanup(ctx, j.ID); err != nil {
@@ -126,7 +149,7 @@ func newAbandonCmd(a *app) *cobra.Command {
 
 			var stepErr error
 			if deleteFiles {
-				stepErr = deleteInstalledFiles(ctx, a, p, dst)
+				stepErr = deleteInstalledFiles(ctx, a, p, dst, dstBound)
 			}
 
 			// R-P3-23l: src.Record/dst.Record append a history row each —
@@ -202,12 +225,29 @@ func otherEndWord(direction string) string {
 // this job install" once the job has run past transfer). DeleteInstalled
 // (transfer.UninstallIDs) re-verifies each entry's hash before removing
 // anything, so a file that changed since install is left alone regardless.
-func deleteInstalledFiles(ctx context.Context, a *app, p *orchestrate.Plan, dst remote.Endpoint) error {
+//
+// A job that followed its session to another config dir on the destination
+// (`continue` after `claude-profile migrate --move`; Plan.DestMovedFrom)
+// has a manifest naming the session files where they are NOW, while the
+// destination's record of what the job installed names where they were
+// written. The move is passed along (Plan.MovedDest) so the destination
+// can match the two: the files are removed from the adopted config dir
+// when they are still exactly what this job installed, and never from
+// anywhere else. dstBound says the destination endpoint really is rooted
+// at the job's config dir; when it could not be (the profile is gone),
+// nothing is said about a move and the session files are left alone.
+func deleteInstalledFiles(ctx context.Context, a *app, p *orchestrate.Plan, dst remote.Endpoint, dstBound bool) error {
 	m, err := transfer.Load(p.ManifestPath)
 	if err != nil {
 		return fmt.Errorf("manifest: %w", err)
 	}
-	deleted, err := dst.DeleteInstalled(ctx, m, p.InstalledIDs)
+	var moved *transfer.Moved
+	if dstBound {
+		if moved = p.MovedDest(); moved != nil {
+			fmt.Fprintf(a.stdout, "the session was moved from %s to %s on %s after this job installed it; removing what the job installed from where it is now\n", moved.From, moved.To, p.DestInfo.Hostname)
+		}
+	}
+	deleted, err := dst.DeleteInstalled(ctx, m, p.InstalledIDs, moved)
 	for _, d := range deleted {
 		fmt.Fprintf(a.stdout, "deleted %s\n", d)
 	}

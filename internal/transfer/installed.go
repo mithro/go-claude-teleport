@@ -322,6 +322,20 @@ func writeInstalled(path string, all map[string]installedRecord) error {
 	return nil
 }
 
+// dropInstalled removes the records at paths (cleaned Dst) from
+// jobs/<id>/installed.json. A record that is not there is not an error.
+func dropInstalled(dataDir, jobID string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	return amendInstalled(dataDir, jobID, func(all map[string]installedRecord) bool {
+		for _, d := range paths {
+			delete(all, filepath.Clean(d))
+		}
+		return true
+	})
+}
+
 // recordOf describes what placing e writes. The record is open: only a
 // job in progress places anything.
 func recordOf(e Entry) installedRecord {

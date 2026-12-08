@@ -216,7 +216,7 @@ func abandonDeletingFiles(t *testing.T, dst *host, p *Plan) (left []string) {
 	if err := dst.ep.Cleanup(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dst.ep.DeleteInstalled(ctx, m, p.InstalledIDs); err != nil {
+	if _, err := dst.ep.DeleteInstalled(ctx, m, p.InstalledIDs, nil); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(dst.paths.Home, "proj")

@@ -73,14 +73,27 @@ var Version = "dev"
 // the gitignored summary (gitx.IgnoredScope); a 5 peer ignores it, which
 // only costs it work, but it has no summary to scope in the first place.
 //
-// Bumped to 7 by the plan-accuracy work. The git-source-facts op gained a
+// Bumped to 7 by the profile follow-ups. delete-installed gained an
+// optional argument, moved (transfer.Moved): after `continue` followed a
+// session that was moved to another config dir on the destination, the
+// manifest names the session files where they are now and the
+// destination's own record of what the job installed names where they were
+// written; the argument is what lets the destination match the two. A
+// protocol-6 destination ignores it, deletes nothing of the session, and
+// reports "0 file(s) deleted" as if there had been nothing to delete —
+// the wrong answer given quietly. The same release always passes
+// --config-dir to the placeholder typed into a pane (for ~/.claude too)
+// and may add --export-config-dir, which an older claude-teleport on that
+// host does not have.
+//
+// Bumped to 8 by the plan-accuracy work. The git-source-facts op gained a
 // second optional argument, the transfer's --exclude patterns: the
 // gitignored summary now leaves out what they match, so that "N file(s);
 // pass --include-ignored to send them" is what the flag would really add.
-// A protocol-6 source ignores the argument and counts the excluded files
+// An older source ignores the argument and counts the excluded files
 // too, while the driver renders its figure under the new meaning — a
 // number that looks exact and is silently too high. Left out (nil), the
-// argument means "nothing is excluded", which is the 6 behaviour.
+// argument means "nothing is excluded", which is the older behaviour.
 //
 // The same bump carries `continue`'s re-send of a repository file the
 // source changed after this job installed it. manifest-diff can answer
@@ -88,9 +101,9 @@ var Version = "dev"
 // destination's copy is still exactly what this job's install placed, per
 // the destination's own installed.json, so the newer copy may replace it);
 // the source's tar stream sends an update-candidate; install places a
-// staged-update and reports it in InstallReport.UpdatedIDs. A protocol-6
+// staged-update and reports it in InstallReport.UpdatedIDs. An older
 // destination never produces the statuses (the file stays
-// present-different and install stops, as before); a 6 source would not
+// present-different and install stops, as before); an older source would not
 // send an update-candidate, leaving the transfer step waiting for a file
 // that never comes.
 //
@@ -99,4 +112,4 @@ var Version = "dev"
 // a session). The destination stores it with each record of what it
 // placed and replaces an installed file only for the attempt that
 // installed it; from a driver that does not send it nothing is replaced.
-const Protocol = 7
+const Protocol = 8
