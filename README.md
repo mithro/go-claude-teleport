@@ -245,21 +245,30 @@ Where `claude` on the destination is claude-profile's launcher, `~/.claude`
 is reserved for Claude Desktop and a session put there could never be
 resumed, so preflight refuses that choice and lists the profiles to pick
 from. A profile or config dir the destination does not have is refused
-too: nothing is created there.
+too: nothing is created there. (With `--from`, the destination is this
+machine and the directory you name is taken at your word, provided it
+exists.)
+
+A directory reachable under two names — `~/.claude` as a symlink to a
+profile directory — is one profile, listed under the first name. Two real
+copies of a directory are two profiles, and a session found in both has to
+be chosen with `--config-dir`.
 
 `continue` follows a session that was moved on the destination since the
 job started (for example with `claude-profile migrate --move`): if it is no
 longer in the planned config dir and is in exactly one other, the job is
 re-pointed there instead of installing a second copy. If it is in several,
-the job stops and says where.
+the job stops and says where. The moved files are taken as they are: paths
+inside them that name the old config dir are not rewritten again.
 
 `list`, `doctor`, `compare-config` and `status` know about profiles:
 `list` shows the sessions of every config dir with a PROFILE column
 (`--config-dir DIR` for one only), `doctor` reports the profiles found
 locally and on the remote, and whether `claude` is claude-profile's
 launcher, and `compare-config` compares the session's own config dir with
-the one a teleport would use (`--dest-profile` / `--dest-config-dir` to
-choose another).
+the same-named profile on the other machine, else its default
+(`--dest-profile` / `--dest-config-dir` to choose another; unlike a
+teleport it does not look for where the session already is).
 
 ### Path mapping
 
@@ -447,9 +456,18 @@ here with `--from <host>` to inspect it locally).
   `claude-teleport continue <session>`.
 - **Repository files the destination changed are left alone on
   `continue`.** A file under the repository that this job installed and
-  that has changed there since (`.git/index` after any `git status`, a
-  file edited by hand) is not sent again and not compared again; the
-  destination's version stands.
+  that has changed there since (a file edited by hand) is not sent again
+  and not compared again; the destination's version stands. That holds
+  only while the source's copy is still what was installed: if the source
+  has changed it too, `continue` stops at install and names the file,
+  rather than keep either version silently. Git's index file is the
+  exception — any `git status` rewrites it on either machine — and once
+  installed it is always the destination's, so changes staged on the
+  source after a failed attempt do not reach the destination's index.
+- **A pane that exports another `CLAUDE_CONFIG_DIR`.** The placeholder
+  typed into the destination pane names the config dir only for a
+  profile. For `~/.claude` it relies on the pane's shell not exporting
+  `CLAUDE_CONFIG_DIR` for some other directory.
 - **Profiles are found by directory name only.** `~/.claude` and every
   `~/.claude-NAME` holding a `.claude.json` or `.credentials.json` are
   searched; claude-profile's own `extra_profiles` / `ignore_profiles`
