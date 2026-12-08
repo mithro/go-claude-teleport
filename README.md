@@ -138,6 +138,12 @@ claude-teleport version
 
 With `--from`, selection runs on the remote machine with the same rules.
 
+The session is looked for in **every** Claude config dir on the source —
+`~/.claude` and each `~/.claude-NAME` profile (see
+[Profiles](#profiles-more-than-one-claude-config-dir)) — so
+`CLAUDE_CONFIG_DIR` does not have to be set to teleport a session that
+lives in a profile. `--config-dir DIR` restricts the search to one.
+
 ### Options
 
 | Flag | Meaning |
@@ -146,6 +152,8 @@ With `--from`, selection runs on the remote machine with the same rules.
 | `-o KEY=VALUE` | ssh option override (`User`, `Port`, `IdentityFile`, `StrictHostKeyChecking=accept-new`, …) |
 | `--dest-path DIR` | put the session's cwd at DIR on the destination instead of the same path (must be absolute) |
 | `--map SRC=DST` | extra absolute path prefix rewrite, repeatable |
+| `--dest-profile NAME` | put the session in the destination's profile NAME (`~/.claude-NAME`; `default` is `~/.claude`) |
+| `--dest-config-dir DIR` | the same, naming the destination config dir itself (absolute; must already be a config dir there) |
 | `--state auto\|running\|suspended\|idle` | destination end state; `auto` (default) preserves the source state |
 | `--allow-config-drift` | turn blocking configuration drift into warnings |
 | `--force` | allow non-fast-forward replacement of an existing copy of *this* session |
@@ -155,7 +163,7 @@ With `--from`, selection runs on the remote machine with the same rules.
 | `--include-ignored` | also transfer gitignored files (see [Caveats](#caveats--known-limitations)) |
 | `--dry-run` | preflight and plan only; nothing touched, nothing frozen |
 | `--exit-timeout D` / `--start-timeout D` | bounded waits (defaults 30s / 90s) |
-| `--config-dir DIR` | local `CLAUDE_CONFIG_DIR` override |
+| `--config-dir DIR` | the config dir to use on *this* machine: where to look for the session, or with `--from` where to put it |
 | `--log FILE` | additional log destination |
 | `--json` | machine-readable output for `status`, `list`, `inspect`, `compare-config` |
 | `-v` / `-q` | log level |
@@ -173,12 +181,13 @@ and accept the same `--via`/`-o` flags.
 | 2 | usage |
 | 3 | preflight refused (drift, collision, unsupported state) — nothing was touched |
 | 4 | remote unreachable or version mismatch |
-| 5 | the destination Claude did not resume (e.g. not logged in there); resumable from that step |
+| 5 | the destination Claude did not resume; the error quotes the last lines of the destination pane, which say why; resumable from that step |
 | 6 | interrupted; the runner keeps going, the job is resumable |
 
 ## What moves, what never moves
 
-Moved (paths under `$CLAUDE_CONFIG_DIR`, default `~/.claude`):
+Moved (paths under the session's config dir — `~/.claude`, or the profile
+it lives in — to the [destination's config dir](#profiles-more-than-one-claude-config-dir)):
 
 - `projects/<cwd>/<sid>.jsonl` — the transcript, plus the session's
   `subagents/` and `tool-results/` directories
@@ -189,8 +198,9 @@ Moved (paths under `$CLAUDE_CONFIG_DIR`, default `~/.claude`):
 - `projects/<cwd>/memory/` — copied only if absent on the destination;
   otherwise diffed and reported, and left alone either way (never deleted
   by `abandon`)
-- the project's entry in `~/.claude.json` (`projects["<cwd>"]`) — added if
-  absent so the trust dialog and allow-list survive; never modified if present
+- the project's entry in `~/.claude.json` (`projects["<cwd>"]`; for a
+  profile, the `.claude.json` inside its directory) — added if absent so
+  the trust dialog and allow-list survive; never modified if present
 - the git repository / worktree (see below) and a capture of the tmux pane
 
 **Never moved**, enforced in code and tests: `.credentials.json`,
@@ -200,9 +210,56 @@ ever sent to any Claude API.
 
 Absolute paths inside the moved JSON files are rewritten when the two
 machines differ, including the munged project-directory name. `$HOME` is
-mapped to the destination's `$HOME` automatically when they differ; the
+mapped to the destination's `$HOME` automatically when they differ, and
+the source config dir to the destination's when *they* differ; the
 paths are otherwise identical by default. Unknown fields and numbers
 survive the rewrite untouched.
+
+### Profiles: more than one Claude config dir
+
+A machine can hold several Claude config dirs: `~/.claude`, plus one
+`~/.claude-NAME` per profile when
+[claude-profile](https://github.com/mithro/go-claude-profile) (or a
+hand-set `CLAUDE_CONFIG_DIR`) is in use. A directory counts as a profile
+when it holds a `.claude.json` or `.credentials.json`. `~/.claude` is the
+profile called `default`.
+
+The destination config dir is chosen in this order, and the plan prints
+the choice and the reason (`config SRC -> DST`):
+
+1. `--dest-profile NAME` or `--dest-config-dir DIR` (with `--from`:
+   `--config-dir DIR`, since this machine is the destination);
+2. wherever the session **already is** on the destination — a second copy
+   in another config dir would fork it. If it is in several, the teleport
+   is refused and asks which;
+3. the destination profile with the **same name** as the source's;
+4. the destination's default, `~/.claude`.
+
+Everything then uses that directory: the installed files, the
+`.claude.json` project entry, the placeholder typed into the destination
+pane (`claude-teleport placeholder --resume <id> --config-dir DIR`, which
+starts Claude with `CLAUDE_CONFIG_DIR` set accordingly) and the wait for
+the resumed Claude to register.
+
+Where `claude` on the destination is claude-profile's launcher, `~/.claude`
+is reserved for Claude Desktop and a session put there could never be
+resumed, so preflight refuses that choice and lists the profiles to pick
+from. A profile or config dir the destination does not have is refused
+too: nothing is created there.
+
+`continue` follows a session that was moved on the destination since the
+job started (for example with `claude-profile migrate --move`): if it is no
+longer in the planned config dir and is in exactly one other, the job is
+re-pointed there instead of installing a second copy. If it is in several,
+the job stops and says where.
+
+`list`, `doctor`, `compare-config` and `status` know about profiles:
+`list` shows the sessions of every config dir with a PROFILE column
+(`--config-dir DIR` for one only), `doctor` reports the profiles found
+locally and on the remote, and whether `claude` is claude-profile's
+launcher, and `compare-config` compares the session's own config dir with
+the one a teleport would use (`--dest-profile` / `--dest-config-dir` to
+choose another).
 
 ### Path mapping
 
@@ -212,10 +269,12 @@ absolute path on the destination. To put it somewhere else:
 - `--dest-path DIR` — the session's own cwd only, on the destination.
 - `--map SRC=DST` — any other absolute path prefix, repeatable.
 
-`--map` entries and the automatic `$HOME`-to-`$HOME` rewrite are combined
-and applied longest-prefix-first, regardless of flag order — so a `--map`
-for a subtree of `$HOME` always wins over the whole-`$HOME` rewrite for the
-paths it covers.
+`--map` entries, the automatic `$HOME`-to-`$HOME` rewrite and the
+config-dir-to-config-dir rewrite are combined and applied
+longest-prefix-first, regardless of flag order — so a `--map` for a subtree
+of `$HOME` always wins over the whole-`$HOME` rewrite for the paths it
+covers. A `--map` for the source config dir itself replaces the automatic
+one.
 
 `inspect --host` and `--dry-run` print the resulting map (`Paths` section)
 before anything moves.
@@ -386,6 +445,19 @@ here with `--from <host>` to inspect it locally).
   session that would hit that dialog fails confirmation instead — accept
   it once on the destination (`claude` in that directory) and re-run
   `claude-teleport continue <session>`.
+- **Repository files the destination changed are left alone on
+  `continue`.** A file under the repository that this job installed and
+  that has changed there since (`.git/index` after any `git status`, a
+  file edited by hand) is not sent again and not compared again; the
+  destination's version stands.
+- **Profiles are found by directory name only.** `~/.claude` and every
+  `~/.claude-NAME` holding a `.claude.json` or `.credentials.json` are
+  searched; claude-profile's own `extra_profiles` / `ignore_profiles`
+  settings are not read. A local directory outside those rules can be
+  named with `--config-dir`; a remote machine accepts only the directories
+  found that way (plus its own `CLAUDE_CONFIG_DIR`, if its login
+  environment sets one), so that the other side cannot choose an arbitrary
+  place to write session files.
 - **`-p` (print) session confirmation is best-effort.** Non-interactive
   runs are confirmed via the registry's `status` turning `busy` after a
   turn rather than a prompt actually being reached on screen.
