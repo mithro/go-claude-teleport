@@ -19,8 +19,17 @@ func longTmpdir(t *testing.T) string {
 	if len(long) <= MaxPath {
 		t.Fatalf("%s is only %d bytes", long, len(long))
 	}
-	t.Setenv("TMPDIR", long)
+	setTmpdir(t, long)
 	return long
+}
+
+// setTmpdir makes dir the place t.TempDir() makes its directories in, for
+// tests started from here on. Since Go 1.26 $GOTMPDIR, when set, decides
+// that rather than $TMPDIR.
+func setTmpdir(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("GOTMPDIR", dir)
 }
 
 func listen(t *testing.T, path string) {
@@ -33,7 +42,7 @@ func listen(t *testing.T, path string) {
 }
 
 func TestDirUsesTheTestTempDirWhenItIsShort(t *testing.T) {
-	t.Setenv("TMPDIR", "/tmp")
+	setTmpdir(t, "/tmp")
 	var dir string
 	t.Run("x", func(t *testing.T) {
 		dir = Dir(t, len("s"))

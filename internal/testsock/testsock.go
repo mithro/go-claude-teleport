@@ -3,8 +3,9 @@
 //
 // A unix socket's path must fit sockaddr_un.sun_path: 108 bytes on Linux
 // and 104 on the BSDs, the terminating NUL included. t.TempDir() is
-// $TMPDIR/<test name><random>/<nnn>, so a long $TMPDIR or a long test name
-// is enough to push a socket under it past the limit: bind(2) then fails
+// $TMPDIR/<test name><random>/<nnn> ($GOTMPDIR, when set, since Go 1.26),
+// so a long $TMPDIR or a long test name is enough to push a socket under it
+// past the limit: bind(2) then fails
 // with ENAMETOOLONG ("File name too long", which is what tmux prints) or
 // EINVAL ("invalid argument", which is what Go's net package returns).
 package testsock

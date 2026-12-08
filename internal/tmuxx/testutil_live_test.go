@@ -24,6 +24,7 @@ func TestStartTestServerUnderALongTmpdirAndALongTestName(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", long)
+	t.Setenv("GOTMPDIR", long) // since Go 1.26, what t.TempDir() uses when set
 
 	var sock, dir string
 	var server int
