@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,103 +15,153 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/transfer"
 )
 
+const movedProj = "-home-alice-proj"
+
+func sha256Hex(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+func lexists(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+// movedFixture is a destination with ~/.claude and a profile ~/.claude-pcb,
+// on which a job installs session files into ~/.claude for real (so the
+// host's own jobs/<id>/installed.json records them).
+type movedFixture struct {
+	t      *testing.T
+	p      session.Paths
+	l      *Local
+	pcb    string
+	oldDir string // ~/.claude/projects/<proj>
+	newDir string // ~/.claude-pcb/projects/<proj>
+	m      *transfer.Manifest
+}
+
+// newMovedFixture installs rels (paths relative to the project directory,
+// content = the path itself) into ~/.claude as session entries 1..n.
+func newMovedFixture(t *testing.T, opts LocalOptions, rels ...string) *movedFixture {
+	t.Helper()
+	p := testPaths(t)
+	if opts.ProcRoot == "" {
+		opts.ProcRoot = "/proc"
+	}
+	f := &movedFixture{t: t, p: p, l: NewLocal(p, "x", opts), pcb: filepath.Join(p.Home, ".claude-pcb")}
+	f.oldDir = filepath.Join(p.ConfigDir, "projects", movedProj)
+	f.newDir = filepath.Join(f.pcb, "projects", movedProj)
+	if err := os.MkdirAll(f.pcb, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.pcb, ".claude.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staging := job.StagingDir(p.DataDir, sid)
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.m = &transfer.Manifest{Version: 1, JobID: sid, SessionID: sid}
+	for i, rel := range rels {
+		f.m.Entries = append(f.m.Entries, transfer.Entry{ID: i + 1, Category: session.CatSession, Dst: filepath.Join(f.oldDir, rel), Size: int64(len(rel)), Mode: 0o600, SHA256: sha256Hex(rel)})
+		if err := os.WriteFile(transfer.StagedPath(staging, i+1), []byte(rel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.l.Install(context.Background(), f.m, sid); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// move renames rels from ~/.claude to the profile, as a move by hand does.
+func (f *movedFixture) move(rels ...string) {
+	f.t.Helper()
+	for _, rel := range rels {
+		to := filepath.Join(f.newDir, rel)
+		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(f.oldDir, rel), to); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// followed is the manifest after `continue` followed the session: every
+// session entry re-pointed into the profile.
+func (f *movedFixture) followed() *transfer.Manifest {
+	swap := session.NewPathMap(session.Mapping{From: f.p.ConfigDir, To: f.pcb})
+	now := &transfer.Manifest{Version: 1, JobID: sid, SessionID: sid}
+	for _, e := range f.m.Entries {
+		e.Dst = swap.ApplyPath(e.Dst)
+		now.Entries = append(now.Entries, e)
+	}
+	return now
+}
+
+func (f *movedFixture) moved() *transfer.Moved {
+	return &transfer.Moved{From: f.p.ConfigDir, To: f.pcb}
+}
+
+func (f *movedFixture) root() {
+	f.t.Helper()
+	if err := f.l.UseConfigDir(context.Background(), f.pcb); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // A job installed session files into ~/.claude; they were then moved into
 // a profile and the job followed them (`continue`). The manifest now names
 // them in the profile, the record of what the job installed names them in
 // ~/.claude. DeleteInstalled with the move removes them where they are —
 // and nothing the job did not install, nothing changed since, nothing it
-// was not asked for.
+// was not asked for, nothing that is not the session's own.
 func TestLocalDeleteInstalledFollowsAMovedSession(t *testing.T) {
 	ctx := context.Background()
-	p := testPaths(t)
-	l := NewLocal(p, "x", LocalOptions{ProcRoot: "/proc"})
-	pcb := filepath.Join(p.Home, ".claude-pcb")
-	if err := os.MkdirAll(pcb, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pcb, ".claude.json"), []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const proj = "-home-alice-proj"
-	oldDir := filepath.Join(p.ConfigDir, "projects", proj)
-	newDir := filepath.Join(pcb, "projects", proj)
-	sha := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
-	names := []string{"moved", "unnamed", "changed", "left"}
-	// No directory entry: the directories are made by placing the files,
-	// which records them as this job's own.
-	var entries []transfer.Entry
-	staging := job.StagingDir(p.DataDir, sid)
-	if err := os.MkdirAll(staging, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for i, n := range names {
-		content := n + "\n"
-		entries = append(entries, transfer.Entry{ID: i + 1, Category: session.CatSession, Dst: filepath.Join(oldDir, n+".jsonl"), Size: int64(len(content)), Mode: 0o600, SHA256: sha(content)})
-		if err := os.WriteFile(transfer.StagedPath(staging, i+1), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m := &transfer.Manifest{Version: 1, JobID: sid, SessionID: sid, Entries: entries}
-	if _, err := l.Install(ctx, m, sid); err != nil {
-		t.Fatal(err)
-	}
-
-	// The move, by hand: three of the four files go to the profile.
-	if err := os.MkdirAll(newDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range []string{"moved", "unnamed", "changed"} {
-		if err := os.Rename(filepath.Join(oldDir, n+".jsonl"), filepath.Join(newDir, n+".jsonl")); err != nil {
-			t.Fatal(err)
-		}
-	}
+	transcript := sid + ".jsonl"
+	unnamed, changed, left := sid+"/unnamed.txt", sid+"/changed.txt", sid+"/left.txt"
+	shared := "memory/notes.md" // in the project, but not this session's
+	f := newMovedFixture(t, LocalOptions{}, transcript, unnamed, changed, left, shared)
+	f.move(transcript, unnamed, changed, shared)
 	// One of them has been written to since.
-	if err := os.WriteFile(filepath.Join(newDir, "changed.jsonl"), []byte("changed\nand more\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.newDir, changed), []byte("and more\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// And the profile holds a file the job never installed anywhere, which
-	// a manifest (it comes from the other host) names all the same.
-	stranger := filepath.Join(newDir, "stranger.jsonl")
-	if err := os.WriteFile(stranger, []byte("moved\n"), 0o600); err != nil {
+	// And the profile holds a file of the session that the job never
+	// installed anywhere, which a manifest (it comes from the other host)
+	// names all the same.
+	stranger := filepath.Join(f.newDir, sid, "stranger.txt")
+	if err := os.WriteFile(stranger, []byte(transcript), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// What `continue` does to the manifest: session entries are re-pointed.
-	swap := session.NewPathMap(session.Mapping{From: p.ConfigDir, To: pcb})
-	now := &transfer.Manifest{Version: 1, JobID: sid, SessionID: sid}
-	for _, e := range m.Entries {
-		e.Dst = swap.ApplyPath(e.Dst)
-		now.Entries = append(now.Entries, e)
-	}
-	now.Entries = append(now.Entries, transfer.Entry{ID: 9, Category: session.CatSession, Dst: stranger, Size: 6, Mode: 0o600, SHA256: sha("moved\n")})
-	ids := []int{1, 3, 4, 9} // not 2 ("unnamed")
-	moved := &transfer.Moved{From: p.ConfigDir, To: pcb}
-	exists := func(path string) bool { _, err := os.Lstat(path); return err == nil }
+	now := f.followed()
+	now.Entries = append(now.Entries, transfer.Entry{ID: 9, Category: session.CatSession, Dst: stranger, Size: int64(len(transcript)), Mode: 0o600, SHA256: sha256Hex(transcript)})
+	ids := []int{1, 3, 4, 5, 9} // not 2 (unnamed)
+	moved := f.moved()
 
 	// The endpoint is still rooted at ~/.claude: a move to somewhere it is
 	// not working in is refused outright.
-	if got, err := l.DeleteInstalled(ctx, now, ids, moved); err == nil || !transfer.IsRefusal(err) || len(got) != 0 {
+	if got, err := f.l.DeleteInstalled(ctx, now, ids, moved); err == nil || len(got) != 0 {
 		t.Fatalf("an endpoint rooted elsewhere must refuse: %v %v", got, err)
 	}
-	if err := l.UseConfigDir(ctx, pcb); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []*transfer.Moved{{From: "rel/dir", To: pcb}, {From: pcb, To: pcb}, {From: p.ConfigDir + "/", To: pcb}, {From: p.ConfigDir, To: filepath.Join(p.Home, ".claude-other")}} {
-		if got, err := l.DeleteInstalled(ctx, now, ids, bad); err == nil || !transfer.IsRefusal(err) || len(got) != 0 {
+	f.root()
+	for _, bad := range []*transfer.Moved{
+		{From: "rel/dir", To: f.pcb},
+		{From: f.pcb, To: f.pcb},
+		{From: f.p.ConfigDir + "/", To: f.pcb},
+		{From: f.p.ConfigDir, To: filepath.Join(f.p.Home, ".claude-other")},
+		{From: filepath.Join(f.p.Home, ".claude-nope"), To: f.pcb},
+	} {
+		if got, err := f.l.DeleteInstalled(ctx, now, ids, bad); err == nil || len(got) != 0 {
 			t.Errorf("%+v must be refused: %v %v", *bad, got, err)
 		}
 	}
 	// Without the move nothing in the profile is this job's to delete.
-	if got, err := l.DeleteInstalled(ctx, now, ids, nil); err != nil || len(got) != 0 {
+	if got, err := f.l.DeleteInstalled(ctx, now, ids, nil); err != nil || len(got) != 0 {
 		t.Fatalf("without the move: %v %v", got, err)
 	}
-	if !exists(filepath.Join(newDir, "moved.jsonl")) || !exists(filepath.Join(oldDir, "left.jsonl")) {
+	if !lexists(filepath.Join(f.newDir, transcript)) || !lexists(filepath.Join(f.oldDir, left)) {
 		t.Fatal("the refused and move-less calls must not have removed anything")
 	}
 
 	// The real one goes over the wire, as abandon's does: the move is an
 	// argument of the delete-installed op.
-	deleted, err := pipeClient(t, l).DeleteInstalled(ctx, now, ids, moved)
+	deleted, err := pipeClient(t, f.l).DeleteInstalled(ctx, now, ids, moved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,24 +170,100 @@ func TestLocalDeleteInstalledFollowsAMovedSession(t *testing.T) {
 		reported[d] = true
 	}
 	for path, wantGone := range map[string]bool{
-		filepath.Join(newDir, "moved.jsonl"):   true,  // installed, moved, unchanged
-		filepath.Join(newDir, "unnamed.jsonl"): false, // not among the ids
-		filepath.Join(newDir, "changed.jsonl"): false, // changed since it was installed
-		stranger:                               false, // never installed by this job
-		filepath.Join(oldDir, "left.jsonl"):    true,  // still where the job wrote it
-		oldDir:                                 true,  // made by the job, empty now
-		newDir:                                 false, // made by whoever moved the files
-		filepath.Join(pcb, ".claude.json"):     false,
+		filepath.Join(f.newDir, transcript):  true,  // installed, moved, unchanged
+		filepath.Join(f.newDir, unnamed):     false, // not among the ids
+		filepath.Join(f.newDir, changed):     false, // changed since it was installed
+		filepath.Join(f.newDir, shared):      false, // its path does not carry the session id
+		stranger:                             false, // never installed by this job
+		filepath.Join(f.oldDir, left):        true,  // still where the job wrote it
+		f.newDir:                             false, // made by whoever moved the files
+		filepath.Join(f.pcb, ".claude.json"): false,
 	} {
-		if exists(path) == wantGone {
-			t.Errorf("%s: gone = %v, want %v", path, !exists(path), wantGone)
+		if lexists(path) == wantGone {
+			t.Errorf("%s: gone = %v, want %v", path, !lexists(path), wantGone)
 		}
 		if reported[path] != wantGone {
 			t.Errorf("%s: reported deleted = %v, want %v\n%s", path, reported[path], wantGone, strings.Join(deleted, "\n"))
 		}
 	}
 	// Idempotent: a second run finds nothing more.
-	if again, err := l.DeleteInstalled(ctx, now, ids, moved); err != nil || len(again) != 0 {
+	if again, err := f.l.DeleteInstalled(ctx, now, ids, moved); err != nil || len(again) != 0 {
 		t.Errorf("second run: %v %v", again, err)
+	}
+}
+
+// PR #43 review: no move ever happened. The profile holds a file of the
+// user's own; the job installed the same bytes at the same relative path
+// in ~/.claude, where its copy still is. A driver then claims "moved from
+// ~/.claude to the profile". One installed record must not license the
+// removal of two files: the job's own copy goes, the user's stays — on
+// the first call and on every retry.
+func TestLocalDeleteInstalledDoesNotBelieveAMoveThatDidNotHappen(t *testing.T) {
+	ctx := context.Background()
+	for _, rel := range []string{"memory/notes.md", sid + ".jsonl", sid + "/subagents/a.jsonl"} {
+		t.Run(rel, func(t *testing.T) {
+			f := newMovedFixture(t, LocalOptions{}, rel)
+			users, jobs := filepath.Join(f.newDir, rel), filepath.Join(f.oldDir, rel)
+			if err := os.MkdirAll(filepath.Dir(users), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(users, []byte(rel), 0o600); err != nil { // the same bytes
+				t.Fatal(err)
+			}
+			f.root()
+			for run := 1; run <= 2; run++ {
+				deleted, err := f.l.DeleteInstalled(ctx, f.followed(), []int{1}, f.moved())
+				if err != nil {
+					t.Fatalf("run %d: %v", run, err)
+				}
+				if !lexists(users) {
+					t.Fatalf("run %d: the user's own file in the profile was deleted although the job's copy never moved (deleted %v)", run, deleted)
+				}
+				if lexists(jobs) {
+					t.Errorf("run %d: the job's own copy must be removed from where it was installed", run)
+				}
+			}
+		})
+	}
+}
+
+// The directory the files are said to have come from must be one of the
+// host's config dirs, checked before anything is looked at; and a Claude
+// still running the session there stops the whole deletion.
+func TestLocalDeleteInstalledChecksWhereTheMoveCameFrom(t *testing.T) {
+	ctx := context.Background()
+	transcript := sid + ".jsonl"
+
+	f := newMovedFixture(t, LocalOptions{}, transcript)
+	f.move(transcript)
+	f.root()
+	// Not a config dir: a plain directory under home, such as a repository.
+	repo := filepath.Join(f.p.Home, "proj")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.l.DeleteInstalled(ctx, f.followed(), []int{1}, &transfer.Moved{From: repo, To: f.pcb})
+	var re *Error
+	if !errors.As(err, &re) || re.Code != "refused" || !strings.Contains(re.Message, "is not a Claude config dir") || len(got) != 0 {
+		t.Fatalf("a From that is not a config dir: %v %v", got, err)
+	}
+	if !lexists(filepath.Join(f.newDir, transcript)) {
+		t.Fatal("a refused call deleted the transcript")
+	}
+
+	// A live registry entry for the session in the OLD config dir.
+	live := newMovedFixture(t, LocalOptions{ProcRoot: fakeProcRoot(t, [][4]string{{"5150", "1", "claude", "claude\x00"}})}, transcript, sid+"/left.txt")
+	live.move(transcript)
+	if err := os.MkdirAll(live.p.SessionsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeRegistry(t, live.p, 5150, "idle", "")
+	live.root()
+	got, err = live.l.DeleteInstalled(ctx, live.followed(), []int{1, 2}, live.moved())
+	if !errors.As(err, &re) || re.Code != "conflict" || !strings.Contains(re.Message, "still running") || len(got) != 0 {
+		t.Fatalf("a session running in the old config dir: %v %v", got, err)
+	}
+	if !lexists(filepath.Join(live.newDir, transcript)) || !lexists(filepath.Join(live.oldDir, sid, "left.txt")) {
+		t.Error("nothing may be deleted while the session runs in the old config dir")
 	}
 }

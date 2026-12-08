@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"github.com/mithro/go-claude-teleport/internal/gitx"
+	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 	"github.com/mithro/go-claude-teleport/internal/transfer"
@@ -169,10 +170,15 @@ func (l *Local) RemoveJob(ctx context.Context, jobID string) error {
 //
 // moved is set when the job followed its session files to another config
 // dir on this host (transfer.Moved): m then names them where they are now,
-// and this endpoint is rooted there. They are removed there when they are
-// still, byte for byte, what the job installed at the old path. Whatever
-// of them is still at the old path — a move that left files behind — is
-// removed too, by the ordinary rule: that is where the job wrote them.
+// and this endpoint is rooted there. It is the driver's claim, so it is
+// checked here before anything is looked at: the directory it says the
+// files came from must be one of this host's own config dirs (never a
+// repository or any other place a record could exist for), and no Claude
+// may be running the session there — the caller has only checked the
+// directory this endpoint is rooted at. transfer.Moved says what is then
+// matched, and how narrowly. Whatever of the job's is still at the old
+// path — a move that left files behind — is removed by the ordinary rule:
+// that is where the job wrote them.
 func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int, moved *transfer.Moved) ([]string, error) {
 	// The job id here names no directory (deletion is bounded by the
 	// manifest's own entries), but a manifest that carries one at all
@@ -186,25 +192,41 @@ func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids [
 			return nil, err
 		}
 	}
-	deleted, err := transfer.UninstallIDsMoved(m, l.paths, ids, moved)
-	if moved == nil || err != nil {
-		return deleted, err
+	if moved == nil {
+		return transfer.UninstallIDs(m, l.paths, ids)
 	}
-	// The old location: only when it is still one of this host's config
-	// dirs. The manifest is put back the way the job installed it, and the
-	// plain uninstall runs there.
 	l.mu.Lock()
+	all := l.allPathsLocked()
+	l.mu.Unlock()
 	var old *session.Paths
-	for _, p := range l.allPathsLocked() {
+	for _, p := range all {
 		if filepath.Clean(p.ConfigDir) == moved.From {
 			q := p
 			old = &q
 		}
 	}
-	l.mu.Unlock()
 	if old == nil {
-		return deleted, nil
+		return nil, &Error{Code: "refused", Message: fmt.Sprintf("delete-installed: %s is not a Claude config dir on %s (known: %s), so nothing can have been moved out of it; nothing was deleted",
+			moved.From, l.Hostname, session.ProfileLabels(profilesOf(all)))}
 	}
+	if reg, ok, err := procx.RegistryForSession(old.SessionsDir(), session.ID(m.SessionID)); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	} else if ok {
+		procs, err := l.procs()
+		if err != nil {
+			return nil, err
+		}
+		if procs.Alive(reg.PID, reg.ProcStart) {
+			return nil, &Error{Code: "conflict", Message: fmt.Sprintf("delete-installed: session %s is still running on %s in %s (pid %d); exit it there first. Nothing was deleted",
+				session.ID(m.SessionID).Short(), l.Hostname, moved.From, reg.PID)}
+		}
+	}
+	deleted, err := transfer.UninstallIDsMoved(m, l.paths, ids, moved)
+	if err != nil {
+		return deleted, err
+	}
+	// The old location, when it is still there: the manifest is put back
+	// the way the job installed it, and the plain uninstall runs there.
 	if fi, serr := os.Stat(old.ConfigDir); serr != nil || !fi.IsDir() {
 		return deleted, nil
 	}
