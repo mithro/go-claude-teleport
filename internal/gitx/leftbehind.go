@@ -206,7 +206,7 @@ func (s *IgnoredSummary) collect(mainDir, sessionName string) error {
 			}
 		}
 		_, err = walk(walkOptions{root: root, skipDirs: rootSkip, matcher: matcher, tracked: tracked,
-			onIgnored: func(abs, rel string, isDir bool) {
+			onIgnored: func(abs, rel string, isDir bool) error {
 				p := IgnoredPath{Path: prefix + rel}
 				if isDir {
 					p.Path += "/"
@@ -215,6 +215,7 @@ func (s *IgnoredSummary) collect(mainDir, sessionName string) error {
 				if p.Files > 0 {
 					paths = append(paths, p)
 				}
+				return nil
 			}})
 		if err != nil {
 			return err

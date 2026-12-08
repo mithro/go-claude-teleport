@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -351,5 +352,104 @@ func TestFilesExcludeStillWinsOverTracked(t *testing.T) {
 	}
 	if has(files, "tmp/keep.txt") || !has(files, "tmp/sub2/deep/keep2.txt") {
 		t.Errorf("--exclude keep.txt: %v", rels(files, session.CatRepo))
+	}
+}
+
+// TestFilesFreshMainSendsGitlinksUnderIgnoredDirs: a gitlink (submodule
+// entry) is tracked too. Under an ignored directory its directory was not
+// sent, so the destination reported " D vendor/lib" — while the same
+// gitlink outside an ignored directory arrived. Both are uninitialised
+// here (empty directories), the state every submodule is in after a plain
+// clone; the destination's status must be as clean as the source's.
+func TestFilesFreshMainSendsGitlinksUnderIgnoredDirs(t *testing.T) {
+	base := t.TempDir()
+	srcHome, dstHome := filepath.Join(base, "home", "alice"), filepath.Join(base, "home", "bob")
+	src := filepath.Join(srcHome, "x")
+	_, root := initRepo(t, src)
+	writeFile(t, filepath.Join(src, ".gitignore"), "vendor/\n")
+	for _, link := range []string{"vendor/lib", "plain/lib"} {
+		if err := os.MkdirAll(filepath.Join(src, filepath.FromSlash(link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitCLI(t, src, "update-index", "--add", "--cacheinfo", "160000,"+root+","+link)
+	}
+	gitCLI(t, src, "add", ".gitignore")
+	gitCLI(t, src, "commit", "-q", "-m", "gitlinks")
+	if st := porcelain(t, src); st != nil {
+		t.Fatalf("fixture is not clean: %v", st)
+	}
+
+	info, err := Inspect(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := session.NewPathMap(session.Mapping{From: srcHome, To: dstHome})
+	p, err := PlanTransfer(info, &DestState{}, pm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Files(p, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"vendor", "vendor/lib", "plain/lib"} {
+		if !has(files, want) {
+			t.Errorf("missing %q; have %v", want, rels(files, session.CatRepo))
+		}
+	}
+	replayFiles(t, files, pm)
+	if err := Attach(context.Background(), p, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(porcelain(t, src), porcelain(t, p.DstMain)); diff != "" {
+		t.Errorf("status (-src +dst):\n%s", diff)
+	}
+}
+
+// TestFilesGitlinkUnderIgnoredDirIsWalkedAsItsOwnCheckout: below a gitlink
+// that an ignore rule covers, the working tree travels as a submodule's
+// does anywhere else — as plain files, filtered by the ignore rules found
+// under the gitlink itself, not hidden wholesale by the outer rule that
+// covers it. Untracked neighbours of the gitlink stay skipped, and
+// --exclude keeps matching the path within the enclosing checkout.
+func TestFilesGitlinkUnderIgnoredDirIsWalkedAsItsOwnCheckout(t *testing.T) {
+	dir := t.TempDir()
+	_, root := initRepo(t, dir)
+	writeFile(t, filepath.Join(dir, ".gitignore"), "vendor/\n")
+	writeFile(t, filepath.Join(dir, "vendor", "lib", "src.c"), "int x;\n")
+	writeFile(t, filepath.Join(dir, "vendor", "lib", "sub", "deep.c"), "int y;\n")
+	writeFile(t, filepath.Join(dir, "vendor", "lib", "obj.o"), "object\n")
+	writeFile(t, filepath.Join(dir, "vendor", "lib", ".gitignore"), "*.o\n")
+	writeFile(t, filepath.Join(dir, "vendor", "junk.txt"), "untracked\n")
+	gitCLI(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+root+",vendor/lib")
+	gitCLI(t, dir, "add", ".gitignore")
+	gitCLI(t, dir, "commit", "-q", "-m", "gitlink")
+
+	info, err := Inspect(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanTransfer(info, &DestState{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Files(p, []string{"vendor/lib/sub/*"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"vendor", "vendor/lib", "vendor/lib/src.c", "vendor/lib/.gitignore", "vendor/lib/sub"} {
+		if !has(files, want) {
+			t.Errorf("missing %q; have %v", want, rels(files, session.CatRepo))
+		}
+	}
+	for _, no := range []string{"vendor/lib/obj.o", "vendor/junk.txt", "vendor/lib/sub/deep.c"} {
+		if has(files, no) {
+			t.Errorf("%q must not be listed", no)
+		}
+	}
+	for _, e := range files {
+		if e.Root != dir {
+			t.Errorf("entry %q is rooted at %q, want the enclosing checkout %q", e.Rel, e.Root, dir)
+		}
 	}
 }

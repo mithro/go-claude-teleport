@@ -48,30 +48,7 @@ func TestFreshMainRoundTripThroughFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate the transfer: every entry lands at pm.ApplyPath(Root)/Rel.
-	for _, e := range files {
-		dst := filepath.Join(pm.ApplyPath(e.Root), filepath.FromSlash(e.Rel))
-		switch {
-		case e.Mode.IsDir():
-			if err := os.MkdirAll(dst, e.Mode.Perm()); err != nil {
-				t.Fatal(err)
-			}
-		case e.Symlink != "":
-			os.MkdirAll(filepath.Dir(dst), 0o755)
-			if err := os.Symlink(e.Symlink, dst); err != nil {
-				t.Fatal(err)
-			}
-		default:
-			b, err := os.ReadFile(e.Path())
-			if err != nil {
-				t.Fatal(err)
-			}
-			os.MkdirAll(filepath.Dir(dst), 0o755)
-			if err := os.WriteFile(dst, b, e.Mode.Perm()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	replayFiles(t, files, pm)
 	if err := Attach(context.Background(), p, "", nil); err != nil {
 		t.Fatal(err)
 	}

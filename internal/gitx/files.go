@@ -21,9 +21,17 @@ import (
 type walkOptions struct {
 	root     string
 	category session.Category
-	skipDirs map[string]bool   // absolute dirs never entered
-	excludes []string          // path.Match patterns on the slash-relative path
-	matcher  gitignore.Matcher // nil = no ignore handling
+	// entryRoot and prefix are set only for the nested walk of a gitlink
+	// directory (walkGitlink): the walk starts at root, but its entries
+	// belong to the enclosing checkout, so they are rooted at entryRoot
+	// ("" = root) and their paths carry prefix ("vendor/lib/"). Ignore
+	// rules and the index are always consulted with the path relative to
+	// root; excludes and entries use the prefixed one.
+	entryRoot string
+	prefix    string
+	skipDirs  map[string]bool   // absolute dirs never entered
+	excludes  []string          // path.Match patterns on the slash-relative path
+	matcher   gitignore.Matcher // nil = no ignore handling
 	// tracked is what the index at root tracks. A path the matcher calls
 	// ignored still travels when it is tracked (issue #22): git itself
 	// only applies ignore rules to UNTRACKED paths, so a file committed
@@ -34,27 +42,37 @@ type walkOptions struct {
 	// onIgnored, when set, is called for every path skipped because it is
 	// ignored and untracked — once for a skipped directory, not once per
 	// file below it. IgnoredSummaryOf uses it to say what is left behind.
-	onIgnored func(abs, rel string, isDir bool)
+	// An error it returns ends the walk.
+	onIgnored func(abs, rel string, isDir bool) error
+	// onVisit, when set, is called for every path the walk reaches; an
+	// error it returns ends the walk (IgnoredSummaryOf's work budget).
+	onVisit func() error
+	// noEntries makes the walk a traversal only: no FileEntry is built (an
+	// lstat each) or kept. For a caller that wants onIgnored and nothing
+	// else, on a tree that may hold hundreds of thousands of files.
+	noEntries bool
 }
 
 // trackedSet is the set of paths one index tracks, plus every directory
 // that holds one of them, so walk can tell in O(1) whether an ignored
 // directory must still be entered.
 type trackedSet struct {
-	files map[string]bool // slash-relative paths of index entries
-	dirs  map[string]bool // every ancestor directory of a path in files
+	files    map[string]bool // slash-relative paths of index entries
+	dirs     map[string]bool // every ancestor directory of a path in files or gitlinks
+	gitlinks map[string]bool // paths of gitlink (submodule) entries: directories on disk
 }
 
-func (t *trackedSet) file(rel string) bool { return t != nil && t.files[rel] }
-func (t *trackedSet) dir(rel string) bool  { return t != nil && t.dirs[rel] }
+func (t *trackedSet) file(rel string) bool    { return t != nil && t.files[rel] }
+func (t *trackedSet) dir(rel string) bool     { return t != nil && t.dirs[rel] }
+func (t *trackedSet) gitlink(rel string) bool { return t != nil && t.gitlinks[rel] }
 
 // trackedIn reads the index of the checkout at root: the main checkout's
 // .git/index, or a linked worktree's own .git/worktrees/<name>/index —
 // EnableDotGitCommonDir is what makes go-git pick the right one, exactly as
 // Inspect opens the repository.
 //
-// Gitlinks (submodules) are left out: the entry names a directory, not a
-// file, and submodule working trees do not travel in any case.
+// A gitlink (submodule) entry names a directory, so it is kept apart from
+// the files: walk enters it instead of listing it (see walkGitlink).
 func trackedIn(root string) (*trackedSet, error) {
 	repo, err := git.PlainOpenWithOptions(root, &git.PlainOpenOptions{EnableDotGitCommonDir: true})
 	if err != nil {
@@ -64,12 +82,13 @@ func trackedIn(root string) (*trackedSet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("index of %s: %w", root, err)
 	}
-	t := &trackedSet{files: map[string]bool{}, dirs: map[string]bool{}}
+	t := &trackedSet{files: map[string]bool{}, dirs: map[string]bool{}, gitlinks: map[string]bool{}}
 	for _, e := range idx.Entries {
 		if e.Mode == filemode.Submodule {
-			continue
+			t.gitlinks[e.Name] = true
+		} else {
+			t.files[e.Name] = true
 		}
-		t.files[e.Name] = true
 		for d := path.Dir(e.Name); d != "." && !t.dirs[d]; d = path.Dir(d) {
 			t.dirs[d] = true
 		}
@@ -243,8 +262,15 @@ func entryFor(root, rel string, cat session.Category) (session.FileEntry, error)
 // because whether a pattern like "/tmp/" or "a/b/" also matches "tmp/x" is
 // not something the matcher documents. That is also git's own rule: a file
 // cannot be re-included once a parent directory is excluded.
+//
+// A tracked gitlink under an ignored path is the one tracked DIRECTORY; it
+// is handed to walkGitlink.
 func walk(o walkOptions) ([]session.FileEntry, error) {
 	var out []session.FileEntry
+	entryRoot := o.entryRoot
+	if entryRoot == "" {
+		entryRoot = o.root
+	}
 	ignoredDirs := map[string]bool{} // ignored directories entered for their tracked content
 	err := filepath.WalkDir(o.root, func(abs string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -252,6 +278,11 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 		}
 		if o.skipDirs[abs] {
 			return filepath.SkipDir
+		}
+		if o.onVisit != nil {
+			if err := o.onVisit(); err != nil {
+				return err
+			}
 		}
 		rel, err := filepath.Rel(o.root, abs)
 		if err != nil {
@@ -261,8 +292,11 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 			rel = ""
 		}
 		rel = filepath.ToSlash(rel)
+		// full is the path within the enclosing checkout: rel itself,
+		// except in a gitlink's nested walk.
+		full := strings.TrimSuffix(o.prefix+rel, "/")
 		if rel != "" {
-			if excluded(rel, o.excludes) {
+			if excluded(full, o.excludes) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -271,13 +305,22 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 			inGit := rel == ".git" || strings.HasPrefix(rel, ".git/")
 			if o.matcher != nil && !inGit && (ignoredDirs[path.Dir(rel)] || o.matcher.Match(strings.Split(rel, "/"), d.IsDir())) {
 				switch {
+				case d.IsDir() && o.tracked.gitlink(rel):
+					sub, err := walkGitlink(o, abs, entryRoot, full)
+					if err != nil {
+						return err
+					}
+					out = append(out, sub...)
+					return filepath.SkipDir
 				case d.IsDir() && o.tracked.dir(rel):
 					ignoredDirs[rel] = true
 				case !d.IsDir() && o.tracked.file(rel):
 					// tracked: travels whatever the ignore rules say
 				default:
 					if o.onIgnored != nil {
-						o.onIgnored(abs, rel, d.IsDir())
+						if err := o.onIgnored(abs, full, d.IsDir()); err != nil {
+							return err
+						}
 					}
 					if d.IsDir() {
 						return filepath.SkipDir
@@ -286,7 +329,10 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 				}
 			}
 		}
-		e, err := entryFor(o.root, rel, o.category)
+		if o.noEntries {
+			return nil
+		}
+		e, err := entryFor(entryRoot, full, o.category)
 		if err != nil {
 			return err
 		}
@@ -300,4 +346,35 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 		return nil, fmt.Errorf("walk %s: %w", o.root, err)
 	}
 	return out, nil
+}
+
+// walkGitlink lists a tracked gitlink (submodule) directory that an ignore
+// rule of the enclosing checkout covers. The gitlink is tracked, so its
+// directory must exist on the destination — a missing one shows in git
+// status as a deleted submodule, even when it was only ever an empty,
+// uninitialised directory — and a submodule that is NOT under an ignored
+// path has always had its working tree sent as plain files, so one that is
+// must not silently differ.
+//
+// The enclosing checkout's rules cannot be applied below the gitlink: the
+// rule that covers it would hide everything in it. So the directory is
+// walked as git itself treats a submodule — as a checkout of its own, with
+// the ignore rules found under it and, when it is initialised, its own
+// index for the tracked-files rule. --exclude patterns keep matching the
+// path within the enclosing checkout.
+func walkGitlink(o walkOptions, abs, entryRoot, full string) ([]session.FileEntry, error) {
+	sub := o
+	sub.root, sub.entryRoot, sub.prefix = abs, entryRoot, full+"/"
+	var err error
+	if sub.matcher, err = ignoreMatcher(abs); err != nil {
+		return nil, err
+	}
+	// An uninitialised submodule is not a repository; neither is one whose
+	// git directory go-git cannot open. Nothing is tracked there as far as
+	// this walk can tell, which only means its own ignore rules apply in
+	// full — what happens to every submodule outside an ignored path.
+	if sub.tracked, err = trackedIn(abs); err != nil {
+		sub.tracked = nil
+	}
+	return walk(sub)
 }
