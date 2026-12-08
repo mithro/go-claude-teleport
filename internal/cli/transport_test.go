@@ -19,6 +19,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/job"
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 	"github.com/mithro/go-claude-teleport/internal/version"
 )
@@ -311,7 +312,7 @@ func placeholderProcess(t *testing.T, sid string) int {
 // sshd, dialled by the production dialTarget/remote.NewClient.
 func TestRemoteServeResolvesSuspendedSessions(t *testing.T) {
 	remoteEnv, remoteHome := testEnv(t)
-	sockDir := t.TempDir()
+	sockDir := testsock.Dir(t, len("default"))
 	sock := filepath.Join(sockDir, "default")
 	// A real socket, not a plain file: the probe enumerates live servers by
 	// the socket mode bit, which is what distinguishes a tmux socket from

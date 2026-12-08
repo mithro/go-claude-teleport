@@ -86,7 +86,7 @@ func TestNextSurfacesParseErrDetail(t *testing.T) {
 }
 
 func TestProbeSocketClassifies(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	if err := probeSocket(context.Background(), filepath.Join(dir, "missing")); !errors.Is(err, ErrNoServer) {
 		t.Errorf("missing socket: %v, want ErrNoServer", err)
 	}

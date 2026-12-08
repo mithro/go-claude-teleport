@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -33,7 +34,7 @@ func (s *selectorTmux) Close() error { return nil }
 // machine plainly running tmux, and `list` could not see a suspended session
 // in any pane.
 func TestAppProbeSpansLocalServers(t *testing.T) {
-	dir := t.TempDir()
+	dir := testsock.Dir(t, len("main"))
 	sock := filepath.Join(dir, "main")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

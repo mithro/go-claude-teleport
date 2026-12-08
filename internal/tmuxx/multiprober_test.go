@@ -169,7 +169,7 @@ func TestMultiProberSingleServerIsUnchanged(t *testing.T) {
 // so the stale sockets a crashed or finished server leaves behind cannot
 // make discovery ambiguous.
 func TestListLiveServersSkipsDeadSockets(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	// Real unix sockets: ListServers looks for the socket mode bit, which is
 	// the same thing a stale socket left by a dead server still has.
 	for _, name := range []string{"main", "stale-1", "stale-2"} {

@@ -40,7 +40,7 @@ func useDial(t *testing.T, d Dialer) {
 // --tmux-socket — even though exactly one of them already held the session
 // the window was going to open in.
 func TestFindServerPrefersTheServerHoldingTheSession(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	work := mkSocket(t, dir, "work")
 	_, d := sessionDial(t, map[string][]string{
@@ -64,7 +64,7 @@ func TestFindServerPrefersTheServerHoldingTheSession(t *testing.T) {
 // than ignoring the name hint: the user asked for a session, and exactly
 // one exists.
 func TestSessionHolderOutranksPreferredName(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	work := mkSocket(t, dir, "work")
 	_, d := sessionDial(t, map[string][]string{
@@ -86,7 +86,7 @@ func TestSessionHolderOutranksPreferredName(t *testing.T) {
 // discovery falls back to the established order rather than erroring —
 // this must not turn a case that works today into a failure.
 func TestAmbiguousSessionFallsBackToNameOrder(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	work := mkSocket(t, dir, "work")
 	_, d := sessionDial(t, map[string][]string{
@@ -107,7 +107,7 @@ func TestAmbiguousSessionFallsBackToNameOrder(t *testing.T) {
 // An explicit --tmux-socket is the user naming the server outright; no
 // amount of session-holding may override it.
 func TestOverrideWinsOverSessionHolder(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	work := mkSocket(t, dir, "work")
 	_, d := sessionDial(t, map[string][]string{
@@ -127,7 +127,7 @@ func TestOverrideWinsOverSessionHolder(t *testing.T) {
 
 // Nobody holds the target: the existing precedence is untouched.
 func TestNoHolderKeepsTheExistingOrder(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	work := mkSocket(t, dir, "work")
 	_, d := sessionDial(t, map[string][]string{
@@ -154,7 +154,7 @@ func TestNoHolderKeepsTheExistingOrder(t *testing.T) {
 // One live server is the overwhelmingly common case and must not pay for
 // this: no session scan, so no extra round trip.
 func TestSingleLiveServerIsNotScanned(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	mkSocket(t, dir, "stale") // a socket file with no server behind it
 	fakes, d := sessionDial(t, map[string][]string{main: {"default"}})
@@ -176,7 +176,7 @@ func TestSingleLiveServerIsNotScanned(t *testing.T) {
 
 // FindServer keeps its meaning: it is FindServerForSession with no target.
 func TestFindServerIsTheNoTargetCase(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	work := mkSocket(t, dir, "work")
 	_, d := sessionDial(t, map[string][]string{
