@@ -42,6 +42,14 @@ type Profile struct {
 	// a session in it is one session, not two copies. "" from a host that
 	// does not report it.
 	Real string `json:"real,omitempty"`
+	// Reserved says the directory is Claude Desktop's under another name:
+	// it is, with symlinks resolved, $HOME/.claude, inside it, or the home
+	// directory itself. claude-profile says so in its list ("reserved"),
+	// and its launcher starts and resumes nothing in such a profile; this
+	// program then does not send a session there. Where claude-profile
+	// was not asked it is worked out the same way (reservedDir). $HOME/.claude
+	// itself is told by Default, whatever this says.
+	Reserved bool `json:"reserved,omitempty"`
 }
 
 // RealDir is Real, or the cleaned Dir when the host did not report one.
@@ -217,7 +225,11 @@ func (p Paths) WithConfigDir(dir string) Paths {
 func (p Paths) discovered() (found []Profile, fromTool bool) {
 	l := p.Profiles.Listing()
 	if !l.FromTool {
-		return DiscoverProfiles(p.Home), false
+		found = DiscoverProfiles(p.Home)
+		for i := range found {
+			found[i].Reserved = !found[i].Default && reservedDir(p.Home, found[i].Dir)
+		}
+		return found, false
 	}
 	def := DefaultConfigDir(p.Home)
 	hasDefault := false
@@ -232,6 +244,41 @@ func (p Paths) discovered() (found []Profile, fromTool bool) {
 		found[i].Real = realDir(found[i].Dir)
 	}
 	return found, true
+}
+
+// reservedDir reports whether dir, with symlinks resolved, is $HOME/.claude,
+// inside it, or the home directory: Claude Desktop's files under another
+// name (claude-profile's profile.InDesktop).
+func reservedDir(home, dir string) bool {
+	real := realDir(dir)
+	return real == realDir(home) || within(realDir(DefaultConfigDir(home)), real)
+}
+
+// OwnHidden reports whether p's own config dir is a $HOME/.claude that
+// this host's claude-profile hides, and that nobody named: p is rooted
+// there only because that is where a process without CLAUDE_CONFIG_DIR
+// starts — every remote helper does. claude-profile leaves an existing
+// $HOME/.claude out of its list for one reason, ignore_profiles
+// ["default"], and what is hidden is not searched and not offered.
+//
+// A $HOME/.claude that WAS named (CLAUDE_CONFIG_DIR, --config-dir) is
+// p's own like any other named directory and is not hidden.
+func (p Paths) OwnHidden() bool {
+	found, fromTool := p.discovered()
+	return p.ownHidden(found, fromTool)
+}
+
+func (p Paths) ownHidden(found []Profile, fromTool bool) bool {
+	dir := filepath.Clean(p.ConfigDir)
+	if !fromTool || p.ConfigDirFromEnv || dir != DefaultConfigDir(p.Home) {
+		return false
+	}
+	for _, f := range found {
+		if filepath.Clean(f.Dir) == dir {
+			return false
+		}
+	}
+	return true
 }
 
 // Profile describes p's own config dir, under the name this host gives it.
@@ -263,6 +310,7 @@ func (p Paths) profileAmong(found []Profile, fromTool bool) Profile {
 	conv := ProfileName(p.Home, dir)
 	if !fromTool || out.Default {
 		out.Name = conv
+		out.Reserved = !out.Default && reservedDir(p.Home, dir)
 		return out
 	}
 	listed := false
@@ -270,6 +318,7 @@ func (p Paths) profileAmong(found []Profile, fromTool bool) Profile {
 		if filepath.Clean(f.Dir) != dir {
 			continue
 		}
+		out.Reserved = out.Reserved || f.Reserved
 		if f.Name == conv {
 			out.Name = conv
 			return out
@@ -302,9 +351,11 @@ func usedConfigDir(dir string) bool {
 // follow no convention at all — then the discovered ones: claude-profile's
 // own list where the host has it, else the naming pattern's.
 //
-// p's own is listed even when claude-profile hides it (ignore_profiles):
-// it was named outright, and hiding is about what gets searched and
-// offered unasked.
+// p's own is listed even when claude-profile hides it (ignore_profiles),
+// when it was named outright: hiding is about what gets searched and
+// offered unasked. The one config dir nobody names is the $HOME/.claude a
+// process without CLAUDE_CONFIG_DIR starts at; hidden (OwnHidden), it is
+// left out, and the list can then be empty.
 //
 // A directory reachable under two names (~/.claude a symlink to
 // ~/.claude-work, or an extra_profiles entry for a directory that is a
@@ -313,7 +364,10 @@ func usedConfigDir(dir string) bool {
 func (p Paths) AllProfiles() []Profile {
 	found, fromTool := p.discovered()
 	own := p.profileAmong(found, fromTool)
-	out := []Profile{own}
+	var out []Profile
+	if !p.ownHidden(found, fromTool) {
+		out = append(out, own)
+	}
 	for _, pr := range found {
 		if filepath.Clean(pr.Dir) == filepath.Clean(p.ConfigDir) && pr.Name == own.Name {
 			continue
@@ -443,8 +497,13 @@ func LocateSessionIn(all []Paths, id ID) ([]Profile, error) {
 // short prefix) is ambiguous exactly as it is within one.
 func ResolveAcross(base Paths, sel Selector, probe PaneProbe) (*Session, error) {
 	all := base.DistinctPaths()
-	if len(all) == 1 {
-		return Resolve(base, sel, probe)
+	switch len(all) {
+	case 0:
+		// base is a hidden $HOME/.claude and claude-profile lists nothing.
+		return nil, fmt.Errorf("%w: this host has no Claude config dir to search: claude-profile lists no profile and hides %s (name a directory with --config-dir)", ErrNotFound, base.ConfigDir)
+	case 1:
+		// all[0] is base itself, unless base is hidden.
+		return Resolve(all[0], sel, probe)
 	}
 	if sel.Current && sel.ID == "" && sel.TmuxPane == "" {
 		return nil, noSelectionError(all)
