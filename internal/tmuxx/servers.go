@@ -26,6 +26,26 @@ func SocketDir(tmuxTmpdir string, uid int) string {
 	return filepath.Join(tmuxTmpdir, fmt.Sprintf("tmux-%d", uid))
 }
 
+// SameSocket reports whether a and b name the same socket. Two spellings of
+// one socket are common: tmux resolves symlinks in $TMUX_TMPDIR before it
+// binds, so the path it puts in $TMUX is the resolved one, while SocketDir
+// and ListServers keep $TMUX_TMPDIR as it was written. The files are
+// compared (device and inode); when either cannot be examined, the paths
+// with their symlinks resolved, and failing that as written.
+func SameSocket(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if fa, err := os.Stat(a); err == nil {
+		if fb, err := os.Stat(b); err == nil {
+			return os.SameFile(fa, fb)
+		}
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
+}
+
 // ListServers returns the socket paths under socketDir (sorted). A missing
 // directory means no servers.
 func ListServers(socketDir string) ([]string, error) {

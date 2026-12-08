@@ -27,13 +27,20 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// hermeticTmuxEnv is what tmuxSocketDir sees of env under test: env itself
-// when it names a $TMUX_TMPDIR, else env with this test binary's private
-// one. It panics if tmux discovery could still leave the tests' own
-// directories.
+// hermeticTmuxEnv is what Main and tmuxSocketDir make of env under test
+// (see tmuxTestEnv): env with this test binary's private $TMUX_TMPDIR
+// unless it names one, and with $TMUX and $TMUX_PANE present and empty
+// unless it sets them. It panics if tmux discovery could still leave the
+// tests' own directories.
 func hermeticTmuxEnv(env []string) []string {
+	env = append([]string(nil), env...)
 	if envValue(env, "TMUX_TMPDIR") == "" {
-		env = append(append([]string(nil), env...), "TMUX_TMPDIR="+os.Getenv("TMUX_TMPDIR"))
+		env = append(env, "TMUX_TMPDIR="+os.Getenv("TMUX_TMPDIR"))
+	}
+	for _, key := range []string{"TMUX", "TMUX_PANE"} {
+		if _, set := parseEnv(env)[key]; !set {
+			env = append(env, key+"=")
+		}
 	}
 	if err := testsock.TmuxHidden(env); err != nil {
 		panic("internal/cli: a test's environment reaches a tmux server it did not start: " + err.Error())

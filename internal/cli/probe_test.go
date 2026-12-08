@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,6 +70,51 @@ func TestAppProbeSpansLocalServers(t *testing.T) {
 	}
 	if got := p.PaneSocket("%7"); got != sock {
 		t.Errorf("PaneSocket = %q, want %q", got, sock)
+	}
+	for _, c := range a.closers {
+		_ = c()
+	}
+}
+
+// $TMUX carries the socket path tmux resolved; with a symlinked $TMUX_TMPDIR
+// the listing spells the same socket through the link. It is one server and
+// is dialled under one name, not once per spelling.
+func TestAppProbeDialsAServerOnceThroughASymlinkedTmuxTmpdir(t *testing.T) {
+	tmuxTmpdir, dir := fakeTmuxDir(t, "main")
+	resolved := filepath.Join(dir, "main")
+	ln, err := net.Listen("unix", resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(tmuxTmpdir, link); err != nil {
+		t.Fatal(err)
+	}
+	listed := filepath.Join(link, filepath.Base(dir), "main")
+
+	stub := &selectorTmux{sessions: []string{"work\t"}, panes: []string{"work\t@3\t%7"}, windowPanes: []string{"%7"}}
+	dialled := map[string]int{}
+	restore := tmuxx.Dial
+	tmuxx.Dial = func(_ context.Context, path string) (tmuxx.Transport, error) {
+		dialled[path]++
+		if path == listed || path == resolved {
+			return stub, nil
+		}
+		return nil, tmuxx.ErrNoServer
+	}
+	t.Cleanup(func() { tmuxx.Dial = restore })
+
+	a := &app{env: map[string]string{"HOME": t.TempDir(), "TMUX_TMPDIR": link, "TMUX": resolved + ",1,0"}, logf: t.Logf}
+	p := a.probe()
+	if p == nil {
+		t.Fatal("probe is nil with a live tmux server present")
+	}
+	if dialled[resolved] != 0 || dialled[listed] == 0 {
+		t.Errorf("dialled %v: want the server reached as %s only, never a second time as %s", dialled, listed, resolved)
+	}
+	if got := p.PaneSocket("%7"); got != listed {
+		t.Errorf("PaneSocket = %q, want %q", got, listed)
 	}
 	for _, c := range a.closers {
 		_ = c()

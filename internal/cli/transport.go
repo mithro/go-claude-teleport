@@ -117,11 +117,14 @@ func serverLocalOptions(ctx context.Context, env []string, logf func(string, ...
 	}
 	// $TMUX names the server this process is running inside, which can sit
 	// outside the socket dir entirely (a -S path, or another TMUX_TMPDIR).
+	// It can also be one of the sockets just listed under another spelling
+	// (tmux resolves a symlinked $TMUX_TMPDIR, the listing does not), and
+	// the same server must not be dialled and probed twice.
 	if t := envValue(env, "TMUX"); t != "" {
 		own := strings.SplitN(t, ",", 2)[0]
 		found := false
 		for _, s := range sockets {
-			if s == own {
+			if tmuxx.SameSocket(s, own) {
 				found = true
 				break
 			}
@@ -174,8 +177,15 @@ func tmuxSocketDir(env []string) string {
 // discovery would look in /tmp/tmux-<uid> and attach to every tmux server
 // the developer has running. The package's TestMain sets this to a function
 // that gives such an environment the test binary's own private
-// $TMUX_TMPDIR, and panics on one that still leads to a server no test
-// started.
+// $TMUX_TMPDIR and an empty $TMUX and $TMUX_PANE, and panics on one that
+// still leads to a server no test started.
+//
+// It is applied in two places. Main applies it to the environment it is
+// given, so that everything a command does with it is covered, including
+// the children it starts with that environment (the detached runner in
+// teleport.go, a remote serve) and not only this process's own discovery.
+// tmuxSocketDir applies it again for the tests that build an app without
+// going through Main.
 var tmuxTestEnv func(env []string) []string
 
 // loadSSHConfig reads and decodes ~/.ssh/config for a run with these -o
