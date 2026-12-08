@@ -446,7 +446,8 @@ func (r *runner) destConfigDir() string {
 // An entry installed by a version that did not record hashes is not settled
 // either: nothing says whose change it is.
 //
-// The one exception is git's index file. Any status query rewrites it, on
+// The one exception is a git index file — the checkout's, a linked
+// worktree's or a submodule's (transfer.GitPaths.IsIndex). Any status query rewrites it, on
 // either host, without anything having been staged, so its bytes differ
 // between two working copies as a matter of course and a changed hash on
 // the source says nothing. Once installed it is the destination's.
@@ -458,6 +459,7 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 	set := map[int]bool{}
 	var ids []int
 	refreshed := false
+	git := transfer.NewGitPaths(m)
 	for _, e := range m.Entries {
 		if !installed[e.ID] || (e.Category != session.CatRepo && e.Category != session.CatWorktree) {
 			continue
@@ -472,7 +474,7 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 		if st[e.ID] != transfer.PresentDifferent {
 			continue
 		}
-		if was, ok := r.p.InstalledHashes[e.ID]; (!ok || was != e.SHA256) && !transfer.IsGitIndex(e.Dst) {
+		if was, ok := r.p.InstalledHashes[e.ID]; (!ok || was != e.SHA256) && !git.IsIndex(e.Dst) {
 			continue
 		}
 		set[e.ID] = true
@@ -501,7 +503,7 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 // file is named, since the user has to decide each one. There are two
 // kinds, with different things to say.
 //
-// A file inside a git directory (transfer.InGitDir) means the source's
+// A file inside a git directory (transfer.GitPaths.InGitDir) means the source's
 // REPOSITORY changed: it committed, or moved a ref, or changed its
 // configuration. `continue` sends the content of the files listed when the
 // transfer was planned, so the objects a new commit created are not among
@@ -526,6 +528,7 @@ func (r *runner) changedSinceInstall(m *transfer.Manifest, st map[int]transfer.S
 		installed[id] = true
 	}
 	var repo, files []string
+	git := transfer.NewGitPaths(m)
 	for _, e := range m.Entries {
 		if !installed[e.ID] || settled[e.ID] || st[e.ID] == transfer.PresentSame {
 			continue
@@ -537,7 +540,7 @@ func (r *runner) changedSinceInstall(m *transfer.Manifest, st map[int]transfer.S
 			continue
 		}
 		switch {
-		case transfer.InGitDir(e.Dst):
+		case git.InGitDir(e.Dst):
 			repo = append(repo, e.Dst)
 		case st[e.ID] == transfer.PresentDifferent:
 			files = append(files, e.Dst)

@@ -131,11 +131,15 @@ type validator struct {
 	// installedRec is installed.json as replacePlaced read it, once per
 	// Install, and has kept up to date since (nil = not read yet).
 	installedRec map[string]installedRecord
+	// m is the manifest being installed, and gitPaths what it says about
+	// git directories (built on first use).
+	m        *Manifest
+	gitPaths *GitPaths
 }
 
 func newValidator(m *Manifest, p session.Paths, mode validatorMode) (*validator, error) {
 	v := &validator{
-		p: p, jobID: m.JobID, roots: m.Roots, mode: mode,
+		p: p, jobID: m.JobID, roots: m.Roots, mode: mode, m: m,
 		recorded:    map[string]bool{},
 		pending:     map[string]bool{},
 		rootRes:     map[string]string{},

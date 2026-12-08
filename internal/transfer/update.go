@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/mithro/go-claude-teleport/internal/session"
 )
@@ -27,42 +26,10 @@ import (
 // destination content this job did not put there is never overwritten.
 //
 // It applies to WORKING-TREE content only. Nothing inside a git directory
-// is ever replaced (InGitDir): a repository's files are not independent of
+// is ever replaced (GitPaths.InGitDir): a repository's files are not independent of
 // each other, and `continue` sends the files that were listed when the
 // transfer was planned — a ref that moved to a commit made since would
 // arrive without the objects it names.
-
-// IsGitIndex reports whether path is a git index file: .git/index of a
-// checkout, or .git/worktrees/<name>/index of a linked worktree.
-func IsGitIndex(path string) bool {
-	if filepath.Base(path) != "index" {
-		return false
-	}
-	dir := filepath.Dir(path)
-	if filepath.Base(dir) == ".git" {
-		return true
-	}
-	wts := filepath.Dir(dir)
-	return filepath.Base(wts) == "worktrees" && filepath.Base(filepath.Dir(wts)) == ".git"
-}
-
-// InGitDir reports whether path is part of a git directory rather than of
-// a working tree: it has a ".git" component. That covers everything below
-// a checkout's .git (refs, logs, HEAD, config, the index, worktrees/<n>/…,
-// modules/<m>/…), a submodule's own git directory, and the ".git" FILE of a
-// linked worktree or submodule, which is the last component itself.
-//
-// The whole path is looked at, not the part below a repository root: a
-// directory that merely sits below something named ".git" is then treated
-// as repository state too, which only ever means "not replaced".
-func InGitDir(path string) bool {
-	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
-		if part == ".git" {
-			return true
-		}
-	}
-	return false
-}
 
 // updatable reports whether e is the kind of entry the replacement above
 // applies to at all: a regular working-tree file of the repository.
@@ -71,8 +38,8 @@ func InGitDir(path string) bool {
 // fast-forward, --force, destination-owned once its Claude is live — and
 // after a followed move the record names their old paths anyway. Not a
 // Deferred entry: git-attach places those. And nothing in a git directory.
-func updatable(e Entry) bool {
-	if !e.IsRegular() || e.FFAllowed || e.Deferred || InGitDir(e.Dst) {
+func updatable(e Entry, g *GitPaths) bool {
+	if !e.IsRegular() || e.FFAllowed || e.Deferred || g.InGitDir(e.Dst) {
 		return false
 	}
 	return e.Category == session.CatRepo || e.Category == session.CatWorktree
@@ -144,7 +111,10 @@ var beforeReplace func(dst string)
 // be what this job placed, or the placement fails, it is put back; the path
 // is not left empty by a failure.
 func (v *validator) replacePlaced(stagingDir string, e Entry) error {
-	if !updatable(e) {
+	if v.gitPaths == nil {
+		v.gitPaths = NewGitPaths(v.m)
+	}
+	if !updatable(e, v.gitPaths) {
 		return fmt.Errorf("install %s: status %s — refusing: only a regular working-tree file of the repository is ever replaced by a newer copy", e.Dst, StagedUpdate)
 	}
 	// Read once per Install: with many files to replace, reading the

@@ -37,10 +37,11 @@ func TestNothingInAGitDirectoryIsUpdatable(t *testing.T) {
 		"/r/src/git/.gitkeep":            false,
 		"/r/a.git/x":                     false,
 	} {
-		if got := InGitDir(path); got != want {
+		g := NewGitPaths(&Manifest{Roots: declRoots("/r")})
+		if got := g.InGitDir(path); got != want {
 			t.Errorf("InGitDir(%q) = %v, want %v", path, got, want)
 		}
-		if e := (Entry{Category: session.CatRepo, Dst: path, Mode: 0o644}); updatable(e) == want {
+		if e := (Entry{Category: session.CatRepo, Dst: path, Mode: 0o644}); updatable(e, g) == want {
 			t.Errorf("updatable(%q) = %v", path, !want)
 		}
 	}

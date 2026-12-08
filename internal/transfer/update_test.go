@@ -189,7 +189,8 @@ func TestUpdatableLeavesSessionFilesAndDeferredEntriesAlone(t *testing.T) {
 		"git index":        {Entry{Category: session.CatRepo, Dst: "/r/.git/index", Mode: 0o644}, false},
 		"worktree's index": {Entry{Category: session.CatRepo, Dst: "/r/.git/worktrees/w/index", Mode: 0o644}, false},
 	} {
-		if got := updatable(tc.e); got != tc.want {
+		g := NewGitPaths(&Manifest{Roots: declRoots("/r"), Entries: []Entry{tc.e}})
+		if got := updatable(tc.e, g); got != tc.want {
 			t.Errorf("%s: updatable = %v, want %v", name, got, tc.want)
 		}
 	}
