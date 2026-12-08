@@ -164,14 +164,29 @@ func (p Paths) Profile() Profile {
 // AllProfiles is every config dir this host is known to have: p's own
 // first — it is the one the environment (or --config-dir) named, and may
 // follow no convention at all — then the discovered ones.
+//
+// A directory reachable under two names (~/.claude a symlink to
+// ~/.claude-work, say) is listed once, under the first of them: listing it
+// twice would make every session in it look like two copies.
 func (p Paths) AllProfiles() []Profile {
 	out := []Profile{p.Profile()}
+	seen := map[string]bool{realDir(p.ConfigDir): true}
 	for _, pr := range DiscoverProfiles(p.Home) {
-		if filepath.Clean(pr.Dir) != filepath.Clean(p.ConfigDir) {
+		if real := realDir(pr.Dir); !seen[real] {
+			seen[real] = true
 			out = append(out, pr)
 		}
 	}
 	return out
+}
+
+// realDir is dir with symlinks resolved, or cleaned when it cannot be
+// resolved (it does not exist yet).
+func realDir(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	return filepath.Clean(dir)
 }
 
 // AllPaths is AllProfiles as Paths, p itself first.
@@ -202,8 +217,13 @@ func (p Paths) KnownConfigDir(dir string) bool {
 // for id, p's own first. More than one means the session was copied
 // between profiles; none means it is not on this host.
 func LocateSession(p Paths, id ID) ([]Profile, error) {
+	return LocateSessionIn(p.AllPaths(), id)
+}
+
+// LocateSessionIn is LocateSession over an explicit list of config dirs.
+func LocateSessionIn(all []Paths, id ID) ([]Profile, error) {
 	var out []Profile
-	for _, q := range p.AllPaths() {
+	for _, q := range all {
 		hits, err := filepath.Glob(filepath.Join(q.ProjectsDir(), "*", string(id)+".jsonl"))
 		if err != nil {
 			return nil, fmt.Errorf("glob transcripts under %s: %w", q.ProjectsDir(), err)

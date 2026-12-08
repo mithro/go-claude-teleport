@@ -69,18 +69,58 @@ func (l *Local) UseConfigDir(ctx context.Context, dir string) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.paths.KnownConfigDir(dir) {
-		return &Error{Code: "refused", Message: fmt.Sprintf("%s is not a Claude config dir on %s (known: %s); a profile must exist — and have been used by Claude Code — before a session can be put in it",
-			dir, l.Hostname, session.ProfileLabels(l.paths.AllProfiles()))}
+	known := false
+	for _, p := range l.allPathsLocked() {
+		if filepath.Clean(p.ConfigDir) == dir {
+			known = true
+		}
 	}
-	l.paths = l.paths.WithConfigDir(dir)
+	if !known {
+		return &Error{Code: "refused", Message: fmt.Sprintf("%s is not a Claude config dir on %s (known: %s); a profile must exist — and have been used by Claude Code — before a session can be put in it",
+			dir, l.Hostname, session.ProfileLabels(profilesOf(l.allPathsLocked())))}
+	}
+	if dir == filepath.Clean(l.base.ConfigDir) {
+		l.paths = l.base // exactly as the environment had it
+	} else {
+		l.paths = l.paths.WithConfigDir(dir)
+	}
 	return nil
+}
+
+// allPathsLocked is every config dir of this host, the current one first:
+// what discovery finds from where the endpoint is now, plus the one it
+// was created with. l.mu must be held.
+func (l *Local) allPathsLocked() []session.Paths {
+	all := l.paths.AllPaths()
+	for _, p := range all {
+		if filepath.Clean(p.ConfigDir) == filepath.Clean(l.base.ConfigDir) {
+			return all
+		}
+	}
+	return append(all, l.base)
+}
+
+func (l *Local) allProfiles() []session.Profile {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return profilesOf(l.allPathsLocked())
+}
+
+func profilesOf(all []session.Paths) []session.Profile {
+	out := make([]session.Profile, 0, len(all))
+	for _, p := range all {
+		out = append(out, p.Profile())
+	}
+	return out
 }
 
 // LocateSession lists the config dirs on this host holding a transcript
 // for id (session.LocateSession).
 func (l *Local) LocateSession(ctx context.Context, id session.ID) ([]session.Profile, error) {
-	return session.LocateSession(l.paths, id)
+	l.mu.Lock()
+	all := l.allPathsLocked()
+	l.mu.Unlock()
+	return session.LocateSessionIn(all, id)
 }
 
 func (c *Client) UseConfigDir(ctx context.Context, dir string) error {

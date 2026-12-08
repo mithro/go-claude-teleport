@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -265,13 +266,33 @@ const paneTailLines = 12
 // message; the driver looks for it to know the reason is already on show.
 const PaneTailMarker = " shows:\n"
 
+// paneEscapes matches terminal escape sequences: CSI (ESC [ ... final
+// byte), OSC (ESC ] ... BEL or ESC \), and two-character escapes.
+var paneEscapes = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?|\x1b[@-Z\\\\^_]")
+
 // PaneTail returns the last n non-blank lines of a pane's screen, each
 // indented, with trailing whitespace dropped. Blank lines are skipped
 // because a pane's screen is mostly empty rows below the last output.
+//
+// The screen is captured with its escape sequences (colours, and whatever
+// else the program in the pane printed). They are removed, and so is any
+// other control character: this text goes into an error message, the job
+// journal and the terminal of whoever runs the teleport, and it comes from
+// another machine.
 func PaneTail(screen string, n int) string {
 	var lines []string
-	for _, line := range strings.Split(screen, "\n") {
-		if line = strings.TrimRight(line, " \t\r"); line != "" {
+	for _, line := range strings.Split(paneEscapes.ReplaceAllString(screen, ""), "\n") {
+		line = strings.Map(func(r rune) rune {
+			if r == '\t' {
+				return ' '
+			}
+			// U+FFFD is what an invalid byte (a raw C1 control, say) reads as.
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == '�' {
+				return -1
+			}
+			return r
+		}, line)
+		if line = strings.TrimRight(line, " "); line != "" {
 			lines = append(lines, "    "+line)
 		}
 	}

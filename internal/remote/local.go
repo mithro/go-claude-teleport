@@ -46,7 +46,12 @@ type LocalOptions struct {
 // Local is the in-process implementation used on whichever side is local
 // and by Server.
 type Local struct {
-	paths    session.Paths
+	paths session.Paths
+	// base is the Paths this endpoint was created with: the config dir
+	// the host's own environment names. It stays one of the host's config
+	// dirs after UseConfigDir has moved paths somewhere else, even when it
+	// follows no naming convention that discovery would find again.
+	base     session.Paths
 	selfExe  string
 	opts     LocalOptions
 	Hostname string
@@ -71,7 +76,7 @@ func NewLocal(p session.Paths, selfExe string, opts LocalOptions) *Local {
 		opts.Sleep = time.Sleep
 	}
 	host, _ := os.Hostname()
-	return &Local{paths: p, selfExe: selfExe, opts: opts, Hostname: host, freezers: map[int]*procx.Freezer{},
+	return &Local{paths: p, base: p, selfExe: selfExe, opts: opts, Hostname: host, freezers: map[int]*procx.Freezer{},
 		procs: func() (*procx.Table, error) { return procx.Scan(opts.ProcRoot) }}
 }
 
@@ -94,7 +99,7 @@ func (l *Local) Hello(ctx context.Context) (HostInfo, error) {
 	// HK-3's stripped-PATH problem as `claude` is; resolve it the same way.
 	_, ok := resolveExe("claude-resume", l.paths.Home)
 	info.HasClaudeResume = ok
-	info.Profiles = l.paths.AllProfiles()
+	info.Profiles = l.allProfiles()
 	profilePath, hasProfile := resolveExe("claude-profile", l.paths.Home)
 	info.HasClaudeProfile = hasProfile
 	if claudePath, ok := resolveExe("claude", l.paths.Home); ok {
@@ -185,7 +190,11 @@ func firstLine(s string) string {
 	return s
 }
 
-func (l *Local) Paths() session.Paths { return l.paths }
+func (l *Local) Paths() session.Paths {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.paths
+}
 
 // isProfileLauncher reports whether claudePath is claude-profile under
 // another name. claude-profile installs its launcher as a symlink called
