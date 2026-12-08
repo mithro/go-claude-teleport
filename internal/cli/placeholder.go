@@ -16,16 +16,26 @@ import (
 // Without --config-dir it is the pane's own, untouched. With it, the
 // session lives in that config dir, and the claude has to be told: a
 // pane's shell knows nothing about the teleport and may export a
-// CLAUDE_CONFIG_DIR of its own, so whatever it has is dropped and the
-// variable is set to the directory — or left REMOVED when that is
-// $HOME/.claude, because Claude Code moves its global config inside the
-// directory whenever the variable is present at all, even with the default
-// value (see session.NewPaths).
+// CLAUDE_CONFIG_DIR of its own.
 //
-// export (--export-config-dir) is for the host where that is exactly what
-// is wanted: its own environment sets CLAUDE_CONFIG_DIR to $HOME/.claude,
-// so its global config IS inside the directory and the variable must stay,
-// naming it.
+//   - A profile (anything but $HOME/.claude): the variable is set to it,
+//     replacing whatever the pane has.
+//   - $HOME/.claude, and the pane's own variable already names that very
+//     directory: the environment is left exactly as it is. This is a host
+//     that runs Claude with the variable set to the default directory —
+//     perhaps only in its interactive shell's rc file, where the helper a
+//     teleport talks to never saw it — and Claude Code then keeps its
+//     global config INSIDE the directory (it goes by the variable's
+//     presence, not its value; see session.NewPaths). Removing it would
+//     start Claude on $HOME/.claude.json, a file that host does not use.
+//   - $HOME/.claude, and the pane's variable is absent, empty or names
+//     some other directory: it is removed, which is how Claude Code is
+//     told "the default".
+//   - export (--export-config-dir): set to $HOME/.claude regardless. The
+//     driver asks for this when the helper's own environment sets the
+//     variable to the default directory, so the project entry was merged
+//     into the .claude.json inside it, and a pane that does not export it
+//     too would otherwise start Claude on the other file.
 //
 // A `claude` that is really claude-profile's launcher picks the profile
 // from the session id and sets the variable itself; it is given the same
@@ -35,14 +45,21 @@ func placeholderEnv(env []string, p session.Paths, explicit, export bool) []stri
 	if !explicit {
 		return env
 	}
+	want := filepath.Clean(p.ConfigDir)
+	isDefault := want == session.DefaultConfigDir(p.Home)
+	if isDefault && !export {
+		if own := envValue(env, "CLAUDE_CONFIG_DIR"); own != "" && filepath.Clean(own) == want {
+			return env
+		}
+	}
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
 		if !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
 			out = append(out, kv)
 		}
 	}
-	if export || filepath.Clean(p.ConfigDir) != session.DefaultConfigDir(p.Home) {
-		out = append(out, "CLAUDE_CONFIG_DIR="+filepath.Clean(p.ConfigDir))
+	if export || !isDefault {
+		out = append(out, "CLAUDE_CONFIG_DIR="+want)
 	}
 	return out
 }
@@ -63,13 +80,15 @@ it did before; --now skips the wait; --teleported-to/--teleported-at say
 where the session went and warn that resuming here forks it.
 
 --config-dir names the Claude config dir the session lives in, and decides
-the CLAUDE_CONFIG_DIR of the claude that is started, whatever the pane's
-own environment says: set to a profile's directory, removed for
-$HOME/.claude (Claude Code then uses $HOME/.claude.json, as it does when
-nothing is set). --export-config-dir keeps it set for $HOME/.claude too,
-for a host whose own environment names that directory explicitly and so
-keeps .claude.json inside it. Without --config-dir the pane's environment
-is used as it is.
+the CLAUDE_CONFIG_DIR of the claude that is started. For a profile it is
+set to the directory, whatever the pane's own environment says. For
+$HOME/.claude it is removed (Claude Code then uses $HOME/.claude.json, as
+it does when nothing is set) — unless the pane's own CLAUDE_CONFIG_DIR
+already names $HOME/.claude, in which case the environment is left as it
+is: that host keeps .claude.json inside the directory. --export-config-dir
+sets it to $HOME/.claude in every case, for a host whose non-interactive
+environment names that directory explicitly. Without --config-dir the
+pane's environment is used as it is.
 
 The argv contains "--resume <uuid>", so go-tmux-saver's process resolver
 classifies the pane as a Claude pane and saves/restores it as such.`,

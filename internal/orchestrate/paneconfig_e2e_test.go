@@ -80,6 +80,65 @@ func TestE2EDefaultConfigDirStartIgnoresThePanesOwn(t *testing.T) {
 	}
 }
 
+// The other environment: the destination pane's shell exports
+// CLAUDE_CONFIG_DIR=$HOME/.claude itself (an interactive rc file), which
+// the helper never saw — its Paths say "default, variable unset". No
+// --export-config-dir is typed, and the placeholder must leave the pane's
+// variable alone: that host keeps .claude.json inside the directory.
+func TestE2EDefaultConfigDirStartKeepsAPaneThatNamesIt(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", newFakeTmux())
+	if dst.paths.ConfigDirFromEnv {
+		t.Fatal("fixture: the helper must not see the variable")
+	}
+	saw, record := recordClaudesConfigDir(dst)
+	paneExports(dst, "CLAUDE_CONFIG_DIR="+dst.paths.ConfigDir, record)
+	seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
+
+	o := baseOptions()
+	o.State = "running"
+	_, j := teleport(t, o, src, dst)
+	if j.Outcome != "success" {
+		t.Fatalf("outcome %q (start: %s)", j.Outcome, j.Step("start").Error)
+	}
+	if got := readSaw(t, saw); got != dst.paths.ConfigDir {
+		t.Errorf("the resumed Claude ran with CLAUDE_CONFIG_DIR=%s, want the pane's own %s kept", got, dst.paths.ConfigDir)
+	}
+	regs, err := session.ReadRegistry(dst.paths.SessionsDir())
+	if err != nil || len(regs) != 1 || regs[0].SessionID != sid {
+		t.Errorf("the resumed Claude must have registered in ~/.claude: %+v %v", regs, err)
+	}
+}
+
+// And the helper's environment DOES set the variable to $HOME/.claude
+// while the pane's shell exports another profile: --export-config-dir is
+// typed, and the started Claude gets the variable naming ~/.claude — where
+// the helper merged the project entry.
+func TestE2EDefaultConfigDirStartExportsWhenTheHelperDoes(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", newFakeTmux())
+	other := addProfile(t, dst, "other")
+	dst.paths.ConfigDirFromEnv = true
+	dst.paths.GlobalJSON = filepath.Join(dst.paths.ConfigDir, ".claude.json")
+	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+	saw, record := recordClaudesConfigDir(dst)
+	paneExports(dst, "CLAUDE_CONFIG_DIR="+other.ConfigDir, record)
+	seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
+
+	o := baseOptions()
+	o.State = "running"
+	_, j := teleport(t, o, src, dst)
+	if j.Outcome != "success" {
+		t.Fatalf("outcome %q (start: %s)", j.Outcome, j.Step("start").Error)
+	}
+	if got := readSaw(t, saw); got != dst.paths.ConfigDir {
+		t.Errorf("the resumed Claude ran with CLAUDE_CONFIG_DIR=%s, want %s", got, dst.paths.ConfigDir)
+	}
+	if regs, _ := session.ReadRegistry(other.SessionsDir()); len(regs) != 0 {
+		t.Errorf("nothing may register in the pane's own profile: %+v", regs)
+	}
+}
+
 // The same, for the `suspended` end state: the command left in the pane
 // names ~/.claude, so the Claude it starts later is not sent elsewhere.
 func TestE2EDefaultConfigDirSuspendNamesTheConfigDir(t *testing.T) {
@@ -89,14 +148,17 @@ func TestE2EDefaultConfigDirSuspendNamesTheConfigDir(t *testing.T) {
 	paneExports(dst, "CLAUDE_CONFIG_DIR="+other.ConfigDir)
 	seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
 
+	// Before anything is typed into a pane: with a claude-resume on this
+	// machine the suspended state would run it, and that form has its own
+	// test (with a stand-in) below.
+	if hi, err := dst.ep.Hello(context.Background()); err != nil || hi.HasClaudeResume {
+		t.Skipf("claude-resume is installed on this machine (%v); see TestE2ESuspendWithClaudeResumeFixesTheConfigDir", err)
+	}
 	o := baseOptions()
 	o.State = "suspended"
 	p, j := teleport(t, o, src, dst)
 	if j.Outcome != "success" {
 		t.Fatalf("outcome %q (shape: %s)", j.Outcome, j.Step("shape").Error)
-	}
-	if p.DestInfo.HasClaudeResume {
-		t.Skip("claude-resume is installed on this machine; the claude-resume form is covered by TestE2ESuspendWithClaudeResumeFixesTheConfigDir")
 	}
 	argv := strings.Join(waitPlaceholderForeground(t, dst, p.DestRef), " ")
 	if !strings.Contains(argv, "--resume "+sid+" --config-dir "+dst.paths.ConfigDir) || strings.Contains(argv, "--export-config-dir") {

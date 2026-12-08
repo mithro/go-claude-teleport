@@ -19,14 +19,22 @@ type PaneConfig struct {
 	Dir string
 	// Default says Dir is that host's $HOME/.claude.
 	Default bool
-	// FromEnv says that host's own environment sets CLAUDE_CONFIG_DIR to
-	// Dir (session.Paths.ConfigDirFromEnv). It only matters for the
-	// default dir: Claude Code keeps its global config in
-	// $HOME/.claude.json when the variable is absent and inside the
-	// directory when it is present, whatever the value, and the project
-	// entry was merged into the one the host's Paths name. For
-	// $HOME/.claude the variable must therefore end up absent — unless
-	// this is set, when it must be present and name the directory.
+	// FromEnv says the environment of that host's HELPER — the endpoint
+	// the teleport talks to, a non-interactive ssh command on a remote
+	// host — sets CLAUDE_CONFIG_DIR to Dir
+	// (session.Paths.ConfigDirFromEnv). It only matters for the default
+	// dir: Claude Code keeps its global config in $HOME/.claude.json when
+	// the variable is absent and inside the directory when it is present,
+	// whatever the value, and the project entry was merged into the one
+	// the helper's Paths name. When this is set the started Claude must
+	// therefore get the variable, naming the directory, whatever the pane
+	// has.
+	//
+	// It says nothing about the PANE's environment, which nobody can know
+	// before a command runs in it: a host may export the variable in an
+	// interactive rc file only. That case is the placeholder's to see
+	// (internal/cli placeholderEnv leaves a pane that already names
+	// $HOME/.claude alone).
 	FromEnv bool
 }
 
@@ -50,8 +58,9 @@ func paneConfig(home, dir string, p session.Paths) PaneConfig {
 //
 // cfg names the config dir the session lives in. The placeholder is told
 // with --config-dir, for $HOME/.claude as well, and starts its claude with
-// CLAUDE_CONFIG_DIR set to a profile's directory or REMOVED for
-// $HOME/.claude; --export-config-dir is added in the one case where the
+// CLAUDE_CONFIG_DIR set to a profile's directory, or for $HOME/.claude
+// REMOVED unless the pane's own already names that directory;
+// --export-config-dir is added when the helper's environment says the
 // default directory needs the variable present (PaneConfig.FromEnv). Both
 // go AFTER `--resume <uuid>` so that pair stays adjacent.
 //
@@ -61,7 +70,8 @@ func paneConfig(home, dir string, p session.Paths) PaneConfig {
 // pane's environment alone, which is what happened before). Only
 // --export-config-dir is new, and a claude-teleport without it fails
 // with "unknown flag" in the pane rather than start Claude with the
-// wrong global config.
+// wrong global config; the confirm step recognises that
+// (remote.PlaceholderRejected) and fails at once.
 func PlaceholderArgv(id session.ID, savedOutput string, now bool, teleportedTo, teleportedAt string, cfg PaneConfig) []string {
 	argv := []string{"claude-teleport", "placeholder", "--resume", string(id)}
 	if cfg.Dir != "" {
@@ -96,6 +106,19 @@ func PlaceholderArgv(id session.ID, savedOutput string, now bool, teleportedTo, 
 // claude it later starts — removed, or set when the host's own
 // environment sets it (PaneConfig.FromEnv). env execs the command, so the
 // pane's process is still `claude-resume <uuid> ...`.
+//
+// Why env(1) and not an assignment prefix (`CLAUDE_CONFIG_DIR=DIR
+// claude-resume ...`), which would also reach a shell function or alias
+// called claude-resume: the command is typed with every word quoted
+// (tmuxx.ShellQuote), and a quoted `NAME=value` is a command name, not an
+// assignment; no prefix form UNSETS a variable, which is the common case
+// here; and not every interactive shell has the prefix form. The
+// destination only reports claude-resume when an executable of that name
+// exists, and that executable is what env runs. What this costs is in the
+// README's known limits: a function or alias is bypassed, a later restore
+// by go-tmux-saver types its own plain `claude-resume <id>`, and env -u
+// cannot leave alone a pane that itself names $HOME/.claude the way the
+// placeholder does.
 func SuspendArgv(id session.ID, savedOutput string, hasClaudeResume bool, cfg PaneConfig) []string {
 	if hasClaudeResume && (cfg.Dir == "" || cfg.Default) {
 		var argv []string
