@@ -227,7 +227,7 @@ before anything moves.
 
 | Case | What happens |
 |---|---|
-| `M` absent on the destination | the whole repository is transferred (minus other linked worktrees, `--exclude`d files and gitignored files git does not track — a **tracked** file always travels, even under a directory `.gitignore` lists); `W`'s linked-worktree metadata is repaired for the destination paths — exactly what `git worktree repair` does, e.g. `~/repo/.worktrees/x` becomes the destination's main repo `~/repo` plus a repaired worktree at `~/repo/.worktrees/x` |
+| `M` absent on the destination | the whole repository is transferred (minus other linked worktrees, `--exclude`d files and gitignored files git does not track — a **tracked** file always travels, even under a directory `.gitignore` lists, and so does a tracked submodule directory there); `W`'s linked-worktree metadata is repaired for the destination paths — exactly what `git worktree repair` does, e.g. `~/repo/.worktrees/x` becomes the destination's main repo `~/repo` plus a repaired worktree at `~/repo/.worktrees/x` |
 | `M` present on the destination | it must be the same repository (same root commit), else refused at preflight; only the missing objects travel, as one packfile; the branch is created or fast-forwarded — **never rewound**; a linked worktree is created at `W` (refused if `W` exists or the branch is checked out elsewhere), or a plain checkout is fast-forwarded in place (refused unless clean and on the same branch); the dirty state (staged/modified/untracked) is then applied on top; uncommitted deletions are reported but never performed |
 | not a git repository | the cwd is copied as plain files |
 
@@ -243,18 +243,25 @@ Git
   fresh-main: /home/alice/github/x is absent on the destination; the whole repository is transferred
   2 other linked worktree(s) are NOT transferred (their branches are):
     /home/alice/github/x/.worktrees/a [feature/a]
-    /home/alice/github/x/.worktrees/b [feature/b] — 2 uncommitted change(s) exist ONLY on the source
+    /home/alice/github/x/.worktrees/b [feature/b] — 2 uncommitted path(s) exist ONLY on the source
   gitignored files are NOT transferred: 1234 file(s), 17.5 MB (.venv/ 17.0 MB, tmp/scratch.bin 500.0 KB); pass --include-ignored to send them
 ```
 
 - every other linked worktree is named with its branch. Its checkout never
-  travels; uncommitted changes in it (staged, modified, untracked or
-  deleted paths) exist only on the source and are flagged per worktree —
-  commit or move them first if you need them on the destination.
+  travels; uncommitted changes in it exist only on the source and are
+  flagged per worktree — commit or move them first if you need them on the
+  destination. The count is of paths (every staged, modified, untracked or
+  deleted file), so it can exceed the lines `git status` prints, which
+  shows an untracked directory as one. A detached worktree has no branch:
+  its commits arrive with the repository but nothing names them. A
+  worktree whose status cannot be read, or is not read within 10 seconds,
+  is still listed, as one whose uncommitted changes are unknown.
 - the gitignored, untracked files of the main checkout and the session's
   worktree are counted and sized, with the largest paths named, so the
   cost of `--include-ignored` is visible before choosing. The other
-  worktrees' checkouts are not part of that figure.
+  worktrees' checkouts are not part of that figure. Counting is bounded
+  (500,000 paths or 2 seconds); past that the line reads `at least N
+  file(s)` rather than giving a figure that is silently short.
 
 ## tmux
 
