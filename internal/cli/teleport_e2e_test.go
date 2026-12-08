@@ -57,7 +57,10 @@ func buildTeleportExe(t *testing.T) string {
 	}
 	builtTeleportExeDir = dir
 	out := filepath.Join(dir, "claude-teleport")
-	cmd := exec.Command("go", "build", "-o", out, "github.com/mithro/go-claude-teleport/cmd/claude-teleport")
+	// Linked with remote.profileToolOff set: a spawned claude-teleport must
+	// not start the claude-profile of the machine running the tests, which
+	// it would find in /usr/bin whatever PATH and HOME the test gives it.
+	cmd := exec.Command("go", "build", "-ldflags", "-X github.com/mithro/go-claude-teleport/internal/remote.profileToolOff=1", "-o", out, "github.com/mithro/go-claude-teleport/cmd/claude-teleport")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build claude-teleport: %v\n%s", err, out)
 	}

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,7 +54,11 @@ func TestListProfilesReadsTheToolsList(t *testing.T) {
 	home := t.TempDir()
 	seen := filepath.Join(t.TempDir(), "seen")
 	doc := filepath.Join(t.TempDir(), "list.json")
-	os.WriteFile(doc, []byte(listJSON("default", filepath.Join(home, ".claude"), "far", "/srv/claude/far", "work", filepath.Join(home, ".claude-work"))), 0o600)
+	far := filepath.Join(home, "elsewhere", "far")
+	if err := os.MkdirAll(far, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(doc, []byte(listJSON("default", filepath.Join(home, ".claude"), "far", far, "work", filepath.Join(home, ".claude-work"))), 0o600)
 	// The tool records what it was given: its environment and directory.
 	tool := fakeProfileTool(t, "{ env; echo \"cwd=$(pwd)\"; } > '"+seen+"'\ncat '"+doc+"'")
 	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "USER=bob", "XDG_CONFIG_HOME=/srv/xdg",
@@ -62,7 +68,7 @@ func TestListProfilesReadsTheToolsList(t *testing.T) {
 	if !got.FromTool || got.Warning != "" || got.Tool != tool {
 		t.Fatalf("listing = %+v", got)
 	}
-	want := "default=" + filepath.Join(home, ".claude") + " far=/srv/claude/far work=" + filepath.Join(home, ".claude-work")
+	want := "default=" + filepath.Join(home, ".claude") + " far=" + far + " work=" + filepath.Join(home, ".claude-work")
 	var names []string
 	for _, p := range got.Profiles {
 		names = append(names, p.Name+"="+p.Dir)
@@ -106,7 +112,6 @@ func TestListProfilesFallsBackWithAWarning(t *testing.T) {
 		"truncated":     {tool: printing(t, `{"profiles": [{"name": "work", "dir": "/x"`), warn: "not the JSON expected"},
 		"too much":      {tool: big, warn: "printed more than 1024 bytes", setup: func() { profileListMaxOutput = 1024 }},
 		"slow":          {tool: fakeProfileTool(t, "exec sleep 30"), warn: "did not finish in 300ms", setup: func() { profileListTimeout = 300 * time.Millisecond }},
-		"slow child":    {tool: fakeProfileTool(t, "sleep 30\necho late"), warn: "did not finish in 300ms", setup: func() { profileListTimeout = 300 * time.Millisecond }},
 		"not runnable":  {tool: filepath.Join(t.TempDir(), "claude-profile"), warn: "could not be run"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -136,8 +141,11 @@ func TestListProfilesFallsBackWithAWarning(t *testing.T) {
 
 // An entry that cannot be used is passed over and said; the rest stands.
 func TestListProfilesSkipsARelativeDirectory(t *testing.T) {
-	tool := printing(t, listJSON("rel", "some/dir", "far", "/srv/far"))
-	got := ListProfiles(context.Background(), tool, t.TempDir(), nil)
+	home := t.TempDir()
+	far := filepath.Join(home, "far")
+	os.MkdirAll(far, 0o700)
+	tool := printing(t, listJSON("rel", "some/dir", "far", far))
+	got := ListProfiles(context.Background(), tool, home, nil)
 	if !got.FromTool || len(got.Profiles) != 1 || got.Profiles[0].Name != "far" {
 		t.Errorf("listing = %+v", got)
 	}
@@ -162,7 +170,9 @@ func TestProfileSourceFindsTheToolAndAsksOnce(t *testing.T) {
 
 	calls := filepath.Join(t.TempDir(), "calls")
 	doc := filepath.Join(t.TempDir(), "list.json")
-	os.WriteFile(doc, []byte(listJSON("far", "/srv/far")), 0o600)
+	far := filepath.Join(home, "far")
+	os.MkdirAll(far, 0o700)
+	os.WriteFile(doc, []byte(listJSON("far", far)), 0o600)
 	tool := fakeProfileTool(t, "echo call >> '"+calls+"'\ncat '"+doc+"'")
 	// Only the fake is on this process's PATH, so Hello below finds no
 	// other program either; the tool itself gets a PATH with cat in it.
@@ -182,16 +192,27 @@ func TestProfileSourceFindsTheToolAndAsksOnce(t *testing.T) {
 		if !hi.HasClaudeProfile {
 			t.Error("hello did not find the same claude-profile")
 		}
-		if pr, ok := session.FindProfile(hi.Profiles, "far"); !ok || pr.Dir != "/srv/far" {
+		if pr, ok := session.FindProfile(hi.Profiles, "far"); !ok || pr.Dir != far {
 			t.Errorf("hello must list the tool's profile: %+v", hi.Profiles)
 		}
 	}
 	if _, err := l.LocateSession(context.Background(), session.ID(sid)); err != nil {
 		t.Fatal(err)
 	}
-	p.WithConfigDir("/srv/far").AllProfiles()
+	p.WithConfigDir(far).AllProfiles()
 	if raw, _ := os.ReadFile(calls); strings.Count(string(raw), "call") != 1 {
 		t.Errorf("the tool was run %d times, want once", strings.Count(string(raw), "call"))
+	}
+
+	// A claude-teleport linked with profileToolOff (the ones tests build
+	// and spawn) asks nobody, though the tool is right there on PATH.
+	profileToolOff = "1"
+	t.Cleanup(func() { profileToolOff = "" })
+	if l := ProfileSource(home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}).Listing(); l.FromTool || l.Tool != "" || l.Warning != "" {
+		t.Errorf("profileToolOff: %+v", l)
+	}
+	if raw, _ := os.ReadFile(calls); strings.Count(string(raw), "call") != 1 {
+		t.Error("profileToolOff did not keep the tool from being started")
 	}
 }
 
@@ -289,17 +310,25 @@ func TestAnEndpointUsesClaudeProfilesList(t *testing.T) {
 func TestAnEndpointWhoseClaudeProfileFailsFallsBack(t *testing.T) {
 	p, far, _ := toolHost(t)
 	tool := fakeProfileTool(t, "echo 'claude-profile: config.json: bad' >&2\nexit 2")
-	p.Profiles = session.NewProfileSource(func() session.ProfileListing {
-		return ListProfiles(context.Background(), tool, p.Home, nil)
-	})
 	var mu sync.Mutex
 	var logged []string
-	l := NewLocal(p, "x", LocalOptions{ProcRoot: t.TempDir(), Logf: func(f string, a ...any) {
+	p.Profiles = session.NewProfileSource(func() session.ProfileListing {
+		return ListProfiles(context.Background(), tool, p.Home, nil)
+	}).WarnTo(func(w string) {
 		mu.Lock()
 		defer mu.Unlock()
-		logged = append(logged, fmt.Sprintf(f, a...))
-	}})
+		logged = append(logged, "warning: "+w)
+	})
+	l := NewLocal(p, "x", LocalOptions{ProcRoot: t.TempDir()})
 	ctx := context.Background()
+	// Not only Hello: whatever needs the list first says it. list and
+	// inspect never say hello.
+	if _, err := l.ListSessions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(logged) != 1 {
+		t.Fatalf("listing sessions must already have warned: %q", logged)
+	}
 	for range 3 {
 		hi, err := l.Hello(ctx)
 		if err != nil {
@@ -307,6 +336,9 @@ func TestAnEndpointWhoseClaudeProfileFailsFallsBack(t *testing.T) {
 		}
 		if got := session.ProfileLabels(hi.Profiles); got != "default, old, work" {
 			t.Errorf("profiles = %s, want the naming pattern's", got)
+		}
+		if !strings.Contains(hi.ProfilesWarning, "exit 2") {
+			t.Errorf("hello must carry the warning for the driver's doctor: %q", hi.ProfilesWarning)
 		}
 	}
 	if len(logged) != 1 || !strings.Contains(logged[0], "warning: ") || !strings.Contains(logged[0], "exit 2") {
@@ -318,5 +350,209 @@ func TestAnEndpointWhoseClaudeProfileFailsFallsBack(t *testing.T) {
 	}
 	if err := l.UseConfigDir(ctx, filepath.Join(p.Home, ".claude-work")); err != nil {
 		t.Errorf("a profile the naming pattern finds must still work: %v", err)
+	}
+}
+
+// gone reports whether the process pid no longer runs (a zombie waiting
+// for its parent does not run).
+func gone(pid int) bool {
+	if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+		return true
+	}
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return true
+	}
+	// "pid (comm) S ...": the state follows the last ')'.
+	rest := string(stat[strings.LastIndexByte(string(stat), ')')+1:])
+	return strings.HasPrefix(strings.TrimSpace(rest), "Z")
+}
+
+// When the tool's time is up, what it started goes with it: it runs in a
+// process group of its own and the group is killed. A child left behind
+// would also hold the output pipe open.
+func TestListProfilesTimeoutKillsTheToolsChildren(t *testing.T) {
+	old := profileListTimeout
+	profileListTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { profileListTimeout = old })
+	pids := filepath.Join(t.TempDir(), "pids")
+	// A child and a grandchild, both in the tool's group, then wait.
+	tool := fakeProfileTool(t, "sleep 300 &\necho $! >> '"+pids+"'\nsh -c 'sleep 300 & echo $! >> \""+pids+"\"; wait' &\necho $! >> '"+pids+"'\necho $$ >> '"+pids+"'\nwait")
+
+	start := time.Now()
+	got := ListProfiles(context.Background(), tool, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
+	if got.FromTool || !strings.Contains(got.Warning, "did not finish in 300ms") {
+		t.Errorf("listing = %+v", got)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s", d)
+	}
+	raw, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) != 4 {
+		t.Fatalf("fixture: want 4 pids (child, grandchild, its shell, the tool), got %q", fields)
+	}
+	for _, f := range fields {
+		pid, err := strconv.Atoi(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for !gone(pid) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !gone(pid) {
+			t.Errorf("process %d of the tool is still running after the timeout", pid)
+			syscall.Kill(pid, syscall.SIGKILL) // leave nothing behind
+		}
+	}
+}
+
+// claude-profile lists whatever extra_profiles holds. What is not a real,
+// separate directory is not believed: it is in the warning, not in the
+// list, and the endpoint refuses to be rooted there.
+func TestAnEndpointDoesNotBelieveAnUnfitExtraProfile(t *testing.T) {
+	p := testPaths(t)
+	work := withProfile(t, p, "work").ConfigDir
+	far := filepath.Join(p.Home, "elsewhere", "far")
+	file := filepath.Join(p.Home, "elsewhere", "a-file")
+	sub := filepath.Join(p.ConfigDir, "sub")
+	inner := filepath.Join(work, "inner")
+	missing := filepath.Join(p.Home, "not", "there")
+	for _, d := range []string{far, sub, inner} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(file, []byte("x"), 0o600)
+	tool := printing(t, listJSON("default", p.ConfigDir, "a-file", file, "far", far, "gone", missing, "home", p.Home,
+		"in-default", sub, "in-work", inner, "root", "/", "work", work))
+	p.Profiles = session.NewProfileSource(func() session.ProfileListing {
+		return ListProfiles(context.Background(), tool, p.Home, []string{"HOME=" + p.Home, "PATH=/usr/bin:/bin"})
+	})
+	ctx := context.Background()
+	l := NewLocal(p, "x", LocalOptions{ProcRoot: t.TempDir()})
+	hi, err := l.Hello(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := session.ProfileLabels(hi.Profiles); got != "default, far, work" {
+		t.Errorf("profiles = %s", got)
+	}
+	for _, w := range []string{`"a-file"`, `"gone"`, `"home"`, `"in-default"`, `"in-work"`, `"root"`, "not used"} {
+		if !strings.Contains(hi.ProfilesWarning, w) {
+			t.Errorf("the warning must name %s: %s", w, hi.ProfilesWarning)
+		}
+	}
+	for _, dir := range []string{"/", p.Home, file, missing, sub, inner} {
+		err := l.UseConfigDir(ctx, dir)
+		if e, ok := err.(*Error); !ok || e.Code != "refused" {
+			t.Errorf("UseConfigDir(%s) = %v, want refused", dir, err)
+		}
+	}
+	if l.Paths().ConfigDir != p.ConfigDir {
+		t.Errorf("a refused directory re-rooted the endpoint: %s", l.Paths().ConfigDir)
+	}
+	if err := l.UseConfigDir(ctx, far); err != nil {
+		t.Errorf("the one fit extra profile: %v", err)
+	}
+}
+
+// ignore_profiles ["default"] on a host whose endpoint starts at ~/.claude
+// because nothing named anything — every remote helper: ~/.claude is not
+// reported and not searched. Named by the driver, it is the endpoint's own.
+func TestAnEndpointAtAHiddenDefault(t *testing.T) {
+	p := testPaths(t)
+	work := withProfile(t, p, "work").ConfigDir
+	tool := printing(t, listJSON("work", work))
+	p.Profiles = session.NewProfileSource(func() session.ProfileListing {
+		return ListProfiles(context.Background(), tool, p.Home, []string{"HOME=" + p.Home, "PATH=/usr/bin:/bin"})
+	})
+	putTranscriptIn(t, p.ConfigDir)
+	ctx := context.Background()
+	l := NewLocal(p, "x", LocalOptions{ProcRoot: t.TempDir()})
+	hi, err := l.Hello(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := session.ProfileLabels(hi.Profiles); got != "work" {
+		t.Errorf("hello profiles = %s, want only work: default is hidden", got)
+	}
+	if located, err := l.LocateSession(ctx, session.ID(sid)); err != nil || len(located) != 0 {
+		t.Errorf("a hidden default was searched: %+v %v", located, err)
+	}
+	if rows, err := l.ListSessions(ctx); err != nil || len(rows) != 0 {
+		t.Errorf("a hidden default's sessions were listed: %d %v", len(rows), err)
+	}
+	if _, err := l.ResolveSession(ctx, session.Selector{ID: session.ID(sid)}); err == nil {
+		t.Error("a session in a hidden default was resolved unasked")
+	}
+
+	// Named: there and back, it is one of the host's config dirs.
+	for _, dir := range []string{work, p.ConfigDir} {
+		if err := l.UseConfigDir(ctx, dir); err != nil {
+			t.Fatalf("UseConfigDir(%s): %v", dir, err)
+		}
+	}
+	hi, _ = l.Hello(ctx)
+	if got := session.ProfileLabels(hi.Profiles); got != "default, work" {
+		t.Errorf("hello profiles once ~/.claude was named = %s", got)
+	}
+	if located, err := l.LocateSession(ctx, session.ID(sid)); err != nil || len(located) != 1 || located[0].Dir != p.ConfigDir {
+		t.Errorf("located %+v %v, want the named ~/.claude", located, err)
+	}
+}
+
+// The driver logs every line the helper writes to its stderr, so the
+// other machine's "warning: …" about its claude-profile reaches the
+// person running the teleport as "remote HOST: warning: …". The helper
+// here is a script that says such a line and then becomes the real one.
+func TestNewClientRelaysTheHelpersWarning(t *testing.T) {
+	built := buildTestRemoteExe(t)
+	remoteHome := t.TempDir()
+	localBin := filepath.Join(remoteHome, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const line = "warning: /usr/bin/claude-profile list --json failed (exit 2: bad config)"
+	wrapper := "#!/bin/sh\necho '" + line + "' >&2\nexec '" + built + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(localBin, "claude-teleport"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	remoteEnv := []string{"HOME=" + remoteHome, "PATH=" + t.TempDir(), "TMUX_TMPDIR=" + filepath.Join(t.TempDir(), "no-tmux-here")}
+	sc := dialOverRealShellFixture(t, remoteEnv)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var logged []string
+	c, err := NewClient(ctx, sc, "claude-teleport", func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged = append(logged, fmt.Sprintf(f, a...))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	relayed := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, l := range logged {
+			if strings.HasPrefix(l, "remote ") && strings.HasSuffix(l, ": "+line) {
+				return true
+			}
+		}
+		return false
+	}
+	for deadline := time.Now().Add(5 * time.Second); !relayed() && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !relayed() {
+		mu.Lock()
+		defer mu.Unlock()
+		t.Errorf("the helper's warning was not relayed; logged: %q", logged)
 	}
 }
