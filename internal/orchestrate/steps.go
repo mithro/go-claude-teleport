@@ -3,6 +3,7 @@ package orchestrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -334,19 +335,66 @@ func (r *runner) pump(ctx context.Context, kind remote.StreamKind, n string) err
 		rd.Close()
 		return fmt.Errorf("open %s stream on destination: %w", kind, err)
 	}
-	// Both streams are always Closed, and the first error among the copy
-	// and the two Closes wins: pack/tar stream integrity comes from the
-	// stream's exit status surfaced by Close (task 20 point D), so a
+	// Both streams are always Closed: pack/tar stream integrity comes from
+	// the stream's exit status surfaced by Close (task 20 point D), so a
 	// Close error must never be swallowed just because io.Copy succeeded.
 	_, copyErr := io.Copy(wr, rd)
 	srcErr := rd.Close()
 	dstErr := wr.Close()
-	for _, e := range []error{copyErr, srcErr, dstErr} {
-		if e != nil {
-			return fmt.Errorf("%s stream: %w", kind, e)
-		}
+	if err := pumpError(copyErr, srcErr, dstErr); err != nil {
+		return fmt.Errorf("%s stream: %w", kind, err)
 	}
 	return nil
+}
+
+// pumpError makes one error of a pump's three, with the one that says why
+// first and none that says anything lost.
+//
+// A side that fails reports the reason from its Close (for a remote side,
+// its exit status and what it wrote to stderr). The copy itself only sees
+// the effect: when the destination dies, its write fails with a bare EOF.
+// So when the copy failed, the destination's Close error leads; when the
+// copy ran to the end of the source, the source's does (a source that fails
+// part-way just ends its output, and the destination then complains of a
+// short stream).
+//
+// Two errors carry nothing and are left out when another is there to
+// report: the source's "you stopped reading" (remote.ErrStreamAbandoned),
+// which is this pump's own doing once the copy has failed, and a copy error
+// that is exactly io.EOF.
+func pumpError(copyErr, srcErr, dstErr error) error {
+	order := []error{srcErr, dstErr}
+	if copyErr != nil {
+		order = []error{dstErr, srcErr, copyErr}
+	}
+	var errs []error
+	for _, e := range order {
+		if e != nil {
+			errs = append(errs, e)
+		}
+	}
+	if len(errs) > 1 {
+		var kept []error
+		for _, e := range errs {
+			if e != io.EOF && !errors.Is(e, remote.ErrStreamAbandoned) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) > 0 {
+			errs = kept
+		}
+	}
+	switch len(errs) {
+	case 0:
+		return nil
+	case 1:
+		return errs[0]
+	}
+	rest := make([]string, 0, len(errs)-1)
+	for _, e := range errs[1:] {
+		rest = append(rest, e.Error())
+	}
+	return fmt.Errorf("%w (also: %s)", errs[0], strings.Join(rest, "; "))
 }
 
 func (r *runner) runTransfer(ctx context.Context) error {
