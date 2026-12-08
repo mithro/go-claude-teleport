@@ -1,7 +1,10 @@
 package session
 
 import (
+	"bytes"
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +75,68 @@ func TestIsRecordPrefix(t *testing.T) {
 	}
 	if _, err := IsRecordPrefix(filepath.Join(dir, "missing"), base); err == nil {
 		t.Fatal("missing existing must be an error")
+	}
+}
+
+// TestIsRecordPrefixOfCopyWrittenByReencodingRewrite covers the transition
+// from the decode/re-encode rewrite to the token-level one. A destination
+// may still hold a transcript an earlier teleport wrote with the old
+// implementation: every record re-encoded compactly with sorted keys,
+// normalised escapes and a newline after the last line. The incoming copy
+// is now the source's own bytes (original key order, spacing and escapes,
+// possibly no final newline) with only the paths replaced, plus the records
+// added since. It must still be recognised as a fast-forward of the old
+// copy — and a genuinely different record must still be refused.
+func TestIsRecordPrefixOfCopyWrittenByReencodingRewrite(t *testing.T) {
+	m := NewPathMap(Mapping{"/home/alice", "/home/bob"})
+	source := []string{
+		`{"type":"user","cwd":"/home/alice/p","sessionId":"s","n":1.50,"big":12345678901234567890}`,
+		`{ "type" : "assistant", "message" : {"content":[{"text":"café <b> \/home\/alice\/q"}]}, "a" : 1e3 }`,
+		`this line is not json`,
+		`{"snapshot":{"trackedFileBackups":{"/home/alice/p/main.go":{"version":1}}},"isSnapshotUpdate":false}`,
+	}
+	// What the old implementation left on the destination.
+	var old bytes.Buffer
+	for _, line := range source {
+		v, err := decodeOne([]byte(line))
+		if err != nil {
+			old.WriteString(line + "\n")
+			continue
+		}
+		enc := json.NewEncoder(&old)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(referenceRewrite(v, m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(old.String(), `{"big":12345678901234567890,"cwd":"/home/bob/p","n":1.50,"sessionId":"s","type":"user"}`) {
+		t.Fatalf("the simulated old copy is not key-sorted:\n%s", old.String())
+	}
+	// What the token-level rewrite sends now: the same records and two more,
+	// the last one unterminated.
+	grown := strings.Join(append(append([]string{}, source...),
+		`{"type":"user","cwd":"/home/alice/p","text":"more"}`,
+		`{"type":"assistant","z":1,"a":2}`), "\n")
+	var incoming bytes.Buffer
+	if _, err := RewriteJSONL(strings.NewReader(grown), &incoming, m); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(incoming.String(), old.String()) {
+		t.Fatal("the incoming copy is a plain byte prefix match; the test would prove nothing")
+	}
+
+	dir := t.TempDir()
+	oldPath, inPath := filepath.Join(dir, "old.jsonl"), filepath.Join(dir, "incoming.jsonl")
+	mustWrite(t, oldPath, old.String())
+	mustWrite(t, inPath, incoming.String())
+	if ok, err := IsRecordPrefix(oldPath, inPath); err != nil || !ok {
+		t.Errorf("old re-encoded copy must be a record prefix of the verbatim incoming copy: %v %v", ok, err)
+	}
+
+	// Same shape, but the destination's second record really differs.
+	divergedPath := filepath.Join(dir, "diverged.jsonl")
+	mustWrite(t, divergedPath, strings.Replace(old.String(), `"a":1e3`, `"a":1e4`, 1))
+	if ok, err := IsRecordPrefix(divergedPath, inPath); err != nil || ok {
+		t.Errorf("a diverged record must not be a prefix: %v %v", ok, err)
 	}
 }
