@@ -187,6 +187,9 @@ func hashEntry(path string, rewrite bool, pm session.PathMap) (string, int64, er
 
 // copyMaybeRewritten is the ONE place that decides how bytes leave the
 // source: raw copy, or session.RewriteJSONL / RewriteJSON when rewrite is set.
+// Those replace only the strings the path map changes, so a rewrite entry
+// in which nothing matches leaves here byte-identical to the raw file and
+// its manifest hash is the source file's own.
 func copyMaybeRewritten(r io.Reader, w io.Writer, path string, rewrite bool, pm session.PathMap) error {
 	if !rewrite || pm.Empty() {
 		_, err := io.Copy(w, r)

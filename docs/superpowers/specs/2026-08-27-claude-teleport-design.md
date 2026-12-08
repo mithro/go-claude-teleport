@@ -516,6 +516,15 @@ differ. It is applied to:
   (`project`), the `~/.claude.json` project key;
 - file-history and task files (they contain absolute paths in JSON).
 
+**Amendment (token-level rewrite):** the rewrite no longer decodes and
+re-encodes a record. Re-encoding sorted object keys and normalised escapes,
+whitespace and `.json` indentation, so a file in which no path changed
+still arrived with a different hash. Each valid record is now walked as
+bytes and only the string literals (keys and values) the path map actually
+changes are replaced; every other byte, line terminators included, is
+copied through. A file in which nothing is rewritten is byte-identical to
+its source. Two keys that rewrite to the same key both remain.
+
 No rewriting happens inside the git repository; git worktree metadata is
 regenerated rather than rewritten (§8).
 
