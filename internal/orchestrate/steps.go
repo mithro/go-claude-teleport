@@ -228,6 +228,7 @@ func (r *runner) runCapture(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	r.p.placeMoved(m)
 	memorySrcs := map[string]bool{}
 	for _, e := range r.p.Extras.Memory {
 		memorySrcs[e.Src] = true
@@ -407,6 +408,22 @@ func (r *runner) destConfigDir() string {
 // was already there with different content is still a collision), and
 // only repository content: the session's own files have their own rule
 // (destination-owned, see destOwnsSession).
+//
+// And only when the SOURCE has not changed it: "present-different" is
+// measured against the current manifest, which is built again from the
+// source whenever its pane is re-captured, and a source that was thawed
+// after a failed start keeps working. So the entry must still have the
+// hash it had when this job installed it (Plan.InstalledHashes). If the
+// manifest's hash has moved on, the difference is (also) the source's, and
+// calling it settled would leave the old content in place without a word;
+// that case stays what it always was, a difference install refuses to
+// overwrite. An entry installed by a version that did not record hashes is
+// not settled either: nothing says whose change it is.
+//
+// The one exception is git's index file. Any status query rewrites it, on
+// either host, without anything having been staged, so its bytes differ
+// between two working copies as a matter of course and a changed hash on
+// the source says nothing. Once installed it is the destination's.
 func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]transfer.Status) (map[int]bool, error) {
 	installed := make(map[int]bool, len(r.p.InstalledIDs))
 	for _, id := range r.p.InstalledIDs {
@@ -419,6 +436,9 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 			continue
 		}
 		if e.Category != session.CatRepo && e.Category != session.CatWorktree {
+			continue
+		}
+		if was, ok := r.p.InstalledHashes[e.ID]; (!ok || was != e.SHA256) && !isGitIndex(e.Dst) {
 			continue
 		}
 		set[e.ID] = true
@@ -436,6 +456,20 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 	return set, nil
 }
 
+// isGitIndex reports whether path is a git index file: .git/index of a
+// checkout, or .git/worktrees/<name>/index of a linked worktree.
+func isGitIndex(path string) bool {
+	if filepath.Base(path) != "index" {
+		return false
+	}
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) == ".git" {
+		return true
+	}
+	wts := filepath.Dir(dir)
+	return filepath.Base(wts) == "worktrees" && filepath.Base(filepath.Dir(wts)) == ".git"
+}
+
 // foldInstalledIDs unions rep's fresh placements into Plan.InstalledIDs —
 // immutably (an id already present is never removed) and never
 // recomputed from Statuses (R-P3-23a). rep.InstalledIDs (StagedSame:
@@ -450,15 +484,32 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 // itself running there — and must never be treated as something this
 // job installed (ruling R-P3-23h; Uninstall's hash check can no longer
 // tell the two apart once install has extended it to match).
-func (r *runner) foldInstalledIDs(rep *transfer.InstallReport) {
+//
+// For each id it also records the content hash the manifest (im, the one
+// just installed) gave the entry: that is what settled() later compares a
+// rebuilt manifest against, to tell a destination-side change from a
+// source-side one.
+func (r *runner) foldInstalledIDs(rep *transfer.InstallReport, im *transfer.Manifest) {
 	seen := make(map[int]bool, len(r.p.InstalledIDs))
 	for _, id := range r.p.InstalledIDs {
 		seen[id] = true
+	}
+	hashes := map[int]string{}
+	if im != nil {
+		for _, e := range im.Entries {
+			hashes[e.ID] = e.SHA256
+		}
 	}
 	for _, id := range rep.InstalledIDs {
 		if !seen[id] {
 			r.p.InstalledIDs = append(r.p.InstalledIDs, id)
 			seen[id] = true
+		}
+		if h, ok := hashes[id]; ok {
+			if r.p.InstalledHashes == nil {
+				r.p.InstalledHashes = map[int]string{}
+			}
+			r.p.InstalledHashes[id] = h
 		}
 	}
 	// rep.FastForwardedIDs is deliberately not folded in here: an id
@@ -607,7 +658,7 @@ func (r *runner) runInstall(ctx context.Context) error {
 	// Install error carries no partial result — the protocol's Response
 	// is Result XOR Error — so rep is nil there; guarded below.)
 	if rep != nil {
-		r.foldInstalledIDs(rep)
+		r.foldInstalledIDs(rep, im)
 		if perr := r.persist(ctx); perr != nil {
 			if err == nil {
 				err = perr

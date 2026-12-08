@@ -223,12 +223,19 @@ func adoptMovedSession(ctx context.Context, p *Plan, j *job.Journal, src, dst re
 
 // retargetDest re-points everything in the plan that names a path under
 // the destination config dir from to another one: the manifest's
-// destination paths, the path map, and the merge inputs.
+// destination paths and the merge inputs.
 //
-// Only WHERE things go changes. The hashes in the manifest are of content
-// already rewritten for the old directory, and they are left alone: the
-// files that moved are those very bytes, so they still compare equal, and
-// that is what stops them being sent again.
+// Only WHERE things go changes — placement. The path map is NOT touched:
+// it also decides what the CONTENT of a rewritten file says, and the files
+// that moved hold content rewritten for the directory they were first
+// installed in (a move between profiles copies them byte for byte). The
+// manifest is rebuilt from the path map whenever the source pane is
+// captured again, so a map re-pointed at the new directory would produce
+// different bytes, and hashes, for every transcript that mentions a path
+// under the config dir; the moved copy would then read as a diverged one.
+// Instead the directory the content was planned for is remembered
+// (DestMovedFrom) and every manifest built later has its destination
+// paths moved the same way (placeMoved).
 func (p *Plan) retargetDest(from, to string) error {
 	swap := session.NewPathMap(session.Mapping{From: from, To: to})
 	m, err := transfer.Load(p.ManifestPath)
@@ -238,14 +245,14 @@ func (p *Plan) retargetDest(from, to string) error {
 	for i := range m.Entries {
 		m.Entries[i].Dst = swap.ApplyPath(m.Entries[i].Dst)
 	}
-	for i := range m.PathMap {
-		m.PathMap[i].To = swap.ApplyPath(m.PathMap[i].To)
-	}
 	if err := m.Save(p.ManifestPath); err != nil {
 		return fmt.Errorf("retarget manifest: %w", err)
 	}
-	for i := range p.PathMap {
-		p.PathMap[i].To = swap.ApplyPath(p.PathMap[i].To)
+	if p.DestMovedFrom == "" {
+		p.DestMovedFrom = from
+	}
+	if sameDir(p.DestMovedFrom, to) { // moved back to where it was planned
+		p.DestMovedFrom = ""
 	}
 	if p.Extras != nil {
 		if p.Extras.IndexEntry != nil {
@@ -262,4 +269,18 @@ func (p *Plan) retargetDest(from, to string) error {
 	p.DestInfo.ConfigDir = to
 	p.DestConfigWhy = "the session was moved there on the destination"
 	return nil
+}
+
+// placeMoved gives a freshly built manifest the placement of a session
+// that was followed to another config dir (retargetDest): the path map
+// still places session files under the directory the job first planned
+// for, and they belong where the session is now.
+func (p *Plan) placeMoved(m *transfer.Manifest) {
+	if p.DestMovedFrom == "" || sameDir(p.DestMovedFrom, p.Options.DestConfigDir) {
+		return
+	}
+	swap := session.NewPathMap(session.Mapping{From: p.DestMovedFrom, To: p.Options.DestConfigDir})
+	for i := range m.Entries {
+		m.Entries[i].Dst = swap.ApplyPath(m.Entries[i].Dst)
+	}
 }

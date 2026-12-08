@@ -110,7 +110,9 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 	// ~/.claude-work here, ~/.claude there — even on hosts with the same
 	// home, and without this mapping every session file kept its source
 	// path, which the destination refuses as "not under config dir".
-	if !sameDir(p.SourceInfo.ConfigDir, p.DestInfo.ConfigDir) {
+	// Not added when the mappings so far already say it (homes differ and
+	// the profile is the same): it would only be noise in the plan.
+	if !sameDir(session.NewPathMap(maps...).ApplyPath(p.SourceInfo.ConfigDir), p.DestInfo.ConfigDir) {
 		addMap(p.SourceInfo.ConfigDir, p.DestInfo.ConfigDir)
 	}
 	p.PathMap = session.NewPathMap(maps...)

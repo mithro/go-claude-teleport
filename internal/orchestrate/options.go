@@ -89,6 +89,14 @@ type Plan struct {
 	// R-P3-23a). abandon --delete-destination-files reads this field
 	// directly instead of deriving a candidate set from Statuses.
 	InstalledIDs []int `json:"installed_ids"`
+	// InstalledHashes is, for each id in InstalledIDs, the content hash
+	// the manifest gave the entry when this job installed it. Absent for
+	// ids installed by a version that did not record it.
+	InstalledHashes map[int]string `json:"installed_hashes,omitempty"`
+	// DestMovedFrom is the destination config dir the path map places
+	// session files in, when the session has since been followed to
+	// another one (Options.DestConfigDir). See Plan.retargetDest.
+	DestMovedFrom string `json:"dest_moved_from,omitempty"`
 	// DestOwnedIDs is the manifest ids the DESTINATION's own live Claude
 	// owns: once it is running the session in the pane this job opened, it
 	// is the writer of those files and the source's copies are stale
