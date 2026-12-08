@@ -6,30 +6,69 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/session"
 )
 
-// placeholderConfigDir is the configDir argument of PlaceholderArgv for a
-// session in dir on a host whose home is home: "" for $HOME/.claude, which
-// a claude started with no CLAUDE_CONFIG_DIR already uses.
-func placeholderConfigDir(home, dir string) string {
-	if dir == "" || filepath.Clean(dir) == session.DefaultConfigDir(home) {
-		return ""
+// PaneConfig says which Claude config dir a command typed into a pane must
+// make the Claude it starts use. A pane's shell knows nothing about the
+// teleport: it may export a CLAUDE_CONFIG_DIR of its own (another profile,
+// a leftover from a launcher), and a plain `claude --resume` there would
+// look in that directory and not find the session — or start a second one.
+// So the command always says, for every config dir, ~/.claude included.
+type PaneConfig struct {
+	// Dir is the config dir the session lives in on the host the command
+	// is typed on. "" means it is not known (a plan stored by a version
+	// that did not record it): the pane's environment is left as it is.
+	Dir string
+	// Default says Dir is that host's $HOME/.claude.
+	Default bool
+	// FromEnv says that host's own environment sets CLAUDE_CONFIG_DIR to
+	// Dir (session.Paths.ConfigDirFromEnv). It only matters for the
+	// default dir: Claude Code keeps its global config in
+	// $HOME/.claude.json when the variable is absent and inside the
+	// directory when it is present, whatever the value, and the project
+	// entry was merged into the one the host's Paths name. For
+	// $HOME/.claude the variable must therefore end up absent — unless
+	// this is set, when it must be present and name the directory.
+	FromEnv bool
+}
+
+// paneConfig describes dir on a host whose home is home. p is that host's
+// endpoint Paths: when it is rooted at dir, it says whether the host's
+// environment is what names the directory.
+func paneConfig(home, dir string, p session.Paths) PaneConfig {
+	if dir == "" {
+		return PaneConfig{}
 	}
-	return dir
+	c := PaneConfig{Dir: dir, Default: sameDir(dir, session.DefaultConfigDir(home))}
+	if p.ConfigDir != "" && sameDir(p.ConfigDir, dir) {
+		c.FromEnv = p.ConfigDirFromEnv
+	}
+	return c
 }
 
 // PlaceholderArgv builds the built-in placeholder command line (spec §11).
 // The argv keeps `--resume <uuid>` adjacent so go-tmux-saver's process
 // resolver and procx.IsPlaceholderArgv keep recognising the pane.
 //
-// configDir is the Claude config dir the session lives in on the host the
-// command is typed on, or "" for $HOME/.claude. The placeholder exports it
-// as CLAUDE_CONFIG_DIR to the claude it starts: a pane's shell knows
-// nothing about profiles, and a plain `claude --resume` there would look
-// in ~/.claude and not find the session. It goes AFTER `--resume <uuid>`
-// so that pair stays adjacent.
-func PlaceholderArgv(id session.ID, savedOutput string, now bool, teleportedTo, teleportedAt, configDir string) []string {
+// cfg names the config dir the session lives in. The placeholder is told
+// with --config-dir, for $HOME/.claude as well, and starts its claude with
+// CLAUDE_CONFIG_DIR set to a profile's directory or REMOVED for
+// $HOME/.claude; --export-config-dir is added in the one case where the
+// default directory needs the variable present (PaneConfig.FromEnv). Both
+// go AFTER `--resume <uuid>` so that pair stays adjacent.
+//
+// What this relies on, on the host the command is typed on: a
+// claude-teleport whose placeholder acts on --config-dir (every version
+// that knows profiles; an older one accepts the flag and leaves the
+// pane's environment alone, which is what happened before). Only
+// --export-config-dir is new, and a claude-teleport without it fails
+// with "unknown flag" in the pane rather than start Claude with the
+// wrong global config.
+func PlaceholderArgv(id session.ID, savedOutput string, now bool, teleportedTo, teleportedAt string, cfg PaneConfig) []string {
 	argv := []string{"claude-teleport", "placeholder", "--resume", string(id)}
-	if configDir != "" {
-		argv = append(argv, "--config-dir", configDir)
+	if cfg.Dir != "" {
+		argv = append(argv, "--config-dir", filepath.Clean(cfg.Dir))
+		if cfg.Default && cfg.FromEnv {
+			argv = append(argv, "--export-config-dir")
+		}
 	}
 	if savedOutput != "" {
 		argv = append(argv, "--saved-output", savedOutput)
@@ -50,16 +89,28 @@ func PlaceholderArgv(id session.ID, savedOutput string, now bool, teleportedTo, 
 // saver's claude-resume when the destination has it, else our placeholder
 // without --now.
 //
-// claude-resume takes no config dir, so a session outside $HOME/.claude
-// always gets our placeholder: both are recognised as a suspended pane by
-// everything that looks (go-tmux-saver, claude-profile, procx).
-func SuspendArgv(id session.ID, savedOutput string, hasClaudeResume bool, configDir string) []string {
-	if hasClaudeResume && configDir == "" {
-		argv := []string{"claude-resume", string(id)}
+// claude-resume takes no config dir, so a session in a profile always gets
+// our placeholder: both are recognised as a suspended pane by everything
+// that looks (go-tmux-saver, claude-profile, procx). For $HOME/.claude it
+// is started through env(1), which fixes CLAUDE_CONFIG_DIR for it and the
+// claude it later starts — removed, or set when the host's own
+// environment sets it (PaneConfig.FromEnv). env execs the command, so the
+// pane's process is still `claude-resume <uuid> ...`.
+func SuspendArgv(id session.ID, savedOutput string, hasClaudeResume bool, cfg PaneConfig) []string {
+	if hasClaudeResume && (cfg.Dir == "" || cfg.Default) {
+		var argv []string
+		switch {
+		case cfg.Dir == "":
+		case cfg.FromEnv:
+			argv = []string{"env", "CLAUDE_CONFIG_DIR=" + filepath.Clean(cfg.Dir)}
+		default:
+			argv = []string{"env", "-u", "CLAUDE_CONFIG_DIR"}
+		}
+		argv = append(argv, "claude-resume", string(id))
 		if savedOutput != "" {
 			argv = append(argv, "--saved-output", savedOutput)
 		}
 		return argv
 	}
-	return PlaceholderArgv(id, savedOutput, false, "", "", configDir)
+	return PlaceholderArgv(id, savedOutput, false, "", "", cfg)
 }
