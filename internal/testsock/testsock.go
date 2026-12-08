@@ -1,0 +1,89 @@
+// Package testsock gives tests a directory short enough to bind a unix
+// socket in. It is imported by tests only.
+//
+// A unix socket's path must fit sockaddr_un.sun_path: 108 bytes on Linux
+// and 104 on the BSDs, the terminating NUL included. t.TempDir() is
+// $TMPDIR/<test name><random>/<nnn>, so a long $TMPDIR or a long test name
+// is enough to push a socket under it past the limit: bind(2) then fails
+// with ENAMETOOLONG ("File name too long", which is what tmux prints) or
+// EINVAL ("invalid argument", which is what Go's net package returns).
+package testsock
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// MaxPath is the longest socket path Dir plans for: the smallest sun_path
+// of the systems above, less its NUL.
+const MaxPath = 103
+
+// Dir returns a private (0700) directory in which a socket whose file name
+// is up to nameLen bytes long can be bound, and removes it, with whatever
+// is still in it, when the test ends.
+//
+// The test's own temp directory is used when it is short enough, which it
+// is on a default $TMPDIR. Otherwise a directory is made under the first of
+// $XDG_RUNTIME_DIR, /run/user/<uid>, /tmp and /var/tmp that is writable and
+// gives a short enough path. The test is skipped, naming what was tried,
+// only when none of them does.
+func Dir(t testing.TB, nameLen int) string {
+	t.Helper()
+	dir, tried := pick(t, nameLen, bases())
+	if dir == "" {
+		t.Skipf("no directory short enough for a unix socket (a %d byte name, a path of at most %d bytes); tried: %s", nameLen, MaxPath, strings.Join(tried, "; "))
+	}
+	return dir
+}
+
+// bases lists the short directories Dir falls back to, in order.
+func bases() []string {
+	var out []string
+	if d := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
+		out = append(out, filepath.Clean(d))
+	}
+	return append(out, fmt.Sprintf("/run/user/%d", os.Getuid()), "/tmp", "/var/tmp")
+}
+
+// fits reports whether a socket named with nameLen bytes can be bound in dir.
+func fits(dir string, nameLen int) bool {
+	return len(dir)+1+nameLen <= MaxPath
+}
+
+// pick is Dir without the skip: it returns "" and what it tried when no
+// candidate is usable.
+func pick(t testing.TB, nameLen int, bases []string) (dir string, tried []string) {
+	t.Helper()
+	own := t.TempDir()
+	if fits(own, nameLen) {
+		return own, nil
+	}
+	tried = append(tried, fmt.Sprintf("%s (%d bytes)", own, len(own)))
+	seen := map[string]bool{}
+	for _, base := range bases {
+		if seen[base] {
+			continue
+		}
+		seen[base] = true
+		d, err := os.MkdirTemp(base, "ct-test-")
+		if err != nil {
+			tried = append(tried, err.Error())
+			continue
+		}
+		if !fits(d, nameLen) {
+			os.Remove(d)
+			tried = append(tried, fmt.Sprintf("%s (%d bytes)", d, len(d)))
+			continue
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(d); err != nil {
+				t.Errorf("remove socket directory: %v", err)
+			}
+		})
+		return d, tried
+	}
+	return "", tried
+}
