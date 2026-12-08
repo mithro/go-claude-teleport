@@ -275,9 +275,15 @@ longer in the planned config dir and is in exactly one other, the job is
 re-pointed there instead of installing a second copy. If it is in several,
 the job stops and says where. The moved files are taken as they are: paths
 inside them that name the old config dir are not rewritten again. After
-such a move, `abandon --delete-destination-files` leaves the session files
-alone (the record of what the job installed names their old paths); only
-what it installed elsewhere is removed.
+such a move, `abandon --delete-destination-files` removes the session
+files from where they are now: the destination's record of what the job
+installed names their old paths, so the job passes the move along and a
+file in the new config dir is deleted when it is still, byte for byte,
+what the job installed at the same relative path in the old one. A file
+changed since, a file the job did not install, and the directories the
+move created are left; anything of the job's still at the old path is
+removed as usual. (After two moves, A to B to C, only what was installed
+into A is matched.)
 
 `list`, `doctor`, `compare-config` and `status` know about profiles:
 `list` shows the sessions of every config dir with a PROFILE column
