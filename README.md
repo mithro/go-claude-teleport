@@ -336,10 +336,12 @@ Git
   with the same warning that its uncommitted changes are unknown.
 - the gitignored, untracked files of the main checkout and the session's
   worktree are counted and sized, with the largest paths named, so the
-  cost of `--include-ignored` is visible before choosing. The other
-  worktrees' checkouts are not part of that figure. Counting is bounded
-  (500,000 paths or 2 seconds); past that the line reads `at least N
-  file(s)` rather than giving a figure that is silently short.
+  cost of `--include-ignored` is visible before choosing. The figure is
+  what the flag would add to this transfer: a file that an `--exclude`
+  pattern matches is not sent with the flag either, so it is not counted.
+  The other worktrees' checkouts are not part of that figure. Counting is
+  bounded (500,000 paths or 2 seconds); past that the line reads `at
+  least N file(s)` rather than giving a figure that is silently short.
 
 ## tmux
 
