@@ -50,6 +50,24 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sudo apt-get update && sudo apt-get install -y tmux git
+      # Tests that bind a unix socket need a short directory when their own
+      # temp directory is too long for one (internal/testsock), and look for
+      # it in $XDG_RUNTIME_DIR, then /run/user/<uid>. With neither they
+      # fail here (CI=true) rather than skip, so give them one: a job step
+      # has no login session and so no XDG_RUNTIME_DIR of its own. A socket
+      # path may be 103 bytes; the longest one the tests make is
+      # $RUNNER_TEMP (/home/runner/work/_temp, 23) + /xdg.XXXXXX (11)
+      # + /ct-test-<10 digits> (19) + /tmux-<uid> (10)
+      # + /claude-teleport-test-<pid> (29) = 92.
+      - name: A short XDG_RUNTIME_DIR for test sockets
+        run: |
+          set -euo pipefail
+          if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -w "$XDG_RUNTIME_DIR" ]; then
+            d=$(mktemp -d "$RUNNER_TEMP/xdg.XXXXXX")
+            chmod 700 "$d"
+            echo "XDG_RUNTIME_DIR=$d" >> "$GITHUB_ENV"
+            echo "XDG_RUNTIME_DIR=$d (${#d} bytes)"
+          fi
       - run: go vet ./...
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
