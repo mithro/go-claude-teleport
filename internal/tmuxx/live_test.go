@@ -34,9 +34,17 @@ func TestLiveOpenCaptureTypeKill(t *testing.T) {
 	if ref.Session != "work" {
 		t.Fatalf("ref = %+v", ref)
 	}
-	facts, err := Describe(ctx, tr, ref.PaneID)
-	if err != nil {
-		t.Fatal(err)
+	// tmux answers new-session as soon as it has forked the pane's process;
+	// until that child has changed directory and exec'd its shell, the pane
+	// reports the server's own cwd and the command "tmux". Wait for it.
+	var facts *Facts
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if facts, err = Describe(ctx, tr, ref.PaneID); err != nil {
+			t.Fatal(err)
+		}
+		if facts.PaneCwd == cwd || time.Now().After(deadline) {
+			break
+		}
 	}
 	if facts.WindowName != "claude" || facts.AutoRename || facts.PaneCwd != cwd {
 		t.Errorf("facts = %+v", facts)

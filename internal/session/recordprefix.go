@@ -48,6 +48,41 @@ func IsRecordPrefix(existing, incoming string) (bool, error) {
 	return prefix, nil
 }
 
+// IsSameJSON reports whether the two files are each one JSON document and
+// the two documents are equal under JSON semantic equality (decoded with
+// UseNumber, then deep-equal) — the whole-document counterpart of
+// IsRecordPrefix's per-record comparison. "One document" is decodeOne's
+// strict notion: a file with anything but whitespace after the value —
+// `{"a":1}} garbage` — does not parse, so it is never the same as a clean
+// `{"a":1}`. A file that does not parse is simply not the same (false,
+// nil); only a file that cannot be read is an error.
+//
+// Duplicate keys are invisible to this comparison: decoding keeps the last
+// of them, so `{"a":1,"a":2}` equals `{"a":2}`. That is accepted — it is
+// what any reader of the file sees too.
+//
+// It exists for the same reason IsRecordPrefix tolerates re-encoding: a
+// destination may hold a .json session file written by an earlier teleport
+// whose rewrite re-encoded the document (sorted keys, 2-space indentation),
+// while RewriteJSON now sends the source's own formatting. The two differ
+// in bytes and hash but say the same thing.
+func IsSameJSON(existing, incoming string) (bool, error) {
+	a, err := os.ReadFile(existing)
+	if err != nil {
+		return false, fmt.Errorf("is-same-json: %w", err)
+	}
+	b, err := os.ReadFile(incoming)
+	if err != nil {
+		return false, fmt.Errorf("is-same-json: %w", err)
+	}
+	av, aErr := decodeOne(a)
+	bv, bErr := decodeOne(b)
+	if aErr != nil || bErr != nil {
+		return false, nil
+	}
+	return reflect.DeepEqual(av, bv), nil
+}
+
 // errStopScan is an internal sentinel used to end scanLines early once
 // IsRecordPrefix already knows the answer; it never escapes IsRecordPrefix.
 var errStopScan = errors.New("is-record-prefix: stop")

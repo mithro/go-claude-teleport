@@ -348,7 +348,9 @@ func install(ctx context.Context, m *Manifest, st map[int]Status, stagingDir str
 			// Authoritative re-check immediately before the only permitted
 			// overwrite (controller ruling 1): reuse Task 11's ffPrefixCheck
 			// so this matches Diff's classification exactly — record-wise
-			// for .jsonl transcripts, byte-prefix otherwise.
+			// for .jsonl transcripts; byte-prefix otherwise, with a .json
+			// file also passing when it is the same document under JSON
+			// equality (a copy an older version re-encoded).
 			ok, err := ffPrefixCheck(e.Dst, staged)
 			if err != nil {
 				return fmt.Errorf("install %s: prefix check: %w", e.Dst, err)
