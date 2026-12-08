@@ -338,63 +338,107 @@ func (r *runner) pump(ctx context.Context, kind remote.StreamKind, n string) err
 	// Both streams are always Closed: pack/tar stream integrity comes from
 	// the stream's exit status surfaced by Close (task 20 point D), so a
 	// Close error must never be swallowed just because io.Copy succeeded.
-	_, copyErr := io.Copy(wr, rd)
+	//
+	// The copy goes through sideReader and sideWriter so that pumpError
+	// knows which side stopped it: io.Copy returns one error for both.
+	sr, sw := &sideReader{r: rd}, &sideWriter{w: wr}
+	io.Copy(sw, sr)
 	srcErr := rd.Close()
 	dstErr := wr.Close()
-	if err := pumpError(copyErr, srcErr, dstErr); err != nil {
+	if err := pumpError(sr.err, sw.err, srcErr, dstErr); err != nil {
 		return fmt.Errorf("%s stream: %w", kind, err)
 	}
 	return nil
 }
 
-// pumpError makes one error of a pump's three, with the one that says why
-// first and none that says anything lost.
-//
-// A side that fails reports the reason from its Close (for a remote side,
-// its exit status and what it wrote to stderr). The copy itself only sees
-// the effect: when the destination dies, its write fails with a bare EOF.
-// So when the copy failed, the destination's Close error leads; when the
-// copy ran to the end of the source, the source's does (a source that fails
-// part-way just ends its output, and the destination then complains of a
-// short stream).
-//
-// Two errors carry nothing and are left out when another is there to
-// report: the source's "you stopped reading" (remote.ErrStreamAbandoned),
-// which is this pump's own doing once the copy has failed, and a copy error
-// that is exactly io.EOF.
-func pumpError(copyErr, srcErr, dstErr error) error {
-	order := []error{srcErr, dstErr}
-	if copyErr != nil {
-		order = []error{dstErr, srcErr, copyErr}
+// sideReader and sideWriter keep the error that ended a copy on their side
+// of it. Being plain structs they also hide any ReadFrom or WriteTo of the
+// stream underneath, so io.Copy has to come through Read and Write.
+type sideReader struct {
+	r   io.Reader
+	err error // the first read error other than io.EOF
+}
+
+func (s *sideReader) Read(b []byte) (int, error) {
+	n, err := s.r.Read(b)
+	if err != nil && err != io.EOF && s.err == nil {
+		s.err = err
 	}
-	var errs []error
+	return n, err
+}
+
+type sideWriter struct {
+	w   io.Writer
+	err error // the first write error
+}
+
+func (s *sideWriter) Write(b []byte) (int, error) {
+	n, err := s.w.Write(b)
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+// pumpError makes one error of a pump's four: the error that stopped the
+// copy on the reading side, the one that stopped it on the writing side,
+// and the two Close errors. The side that failed first leads and the rest
+// follow as "(also: ...)", so that nothing that says anything is lost.
+//
+//   - The write failed: the destination went first. Its Close error leads
+//     (for a remote destination that is its exit status and what it wrote
+//     to stderr; the write itself only sees a bare EOF), then the write
+//     error, then the source's.
+//   - The read failed: the source went first, whether its own send failed
+//     (a local source reports that through Read) or the link to it was
+//     lost. Its Close error leads, then the read error, then the
+//     destination's, which is only a complaint that the stream was short.
+//   - Neither failed: the copy ran to the end of the source. A remote source
+//     that fails part-way just ends its output, so the source's Close error
+//     still leads and the destination's follows.
+//
+// Left out when anything else is there to report: an error that is exactly
+// io.EOF, the source's "you stopped reading" (remote.ErrStreamAbandoned),
+// which is this pump's own doing once the write has failed, and an error
+// whose text an earlier one already carries (a local stream reports the same
+// failure from its Read or Write and again from its Close).
+func pumpError(readErr, writeErr, srcErr, dstErr error) error {
+	order := []error{srcErr, readErr, dstErr}
+	if writeErr != nil {
+		order = []error{dstErr, writeErr, srcErr, readErr}
+	}
+	var all, kept []error
 	for _, e := range order {
-		if e != nil {
-			errs = append(errs, e)
+		if e == nil {
+			continue
+		}
+		all = append(all, e)
+		if e == io.EOF || errors.Is(e, remote.ErrStreamAbandoned) {
+			continue
+		}
+		repeat := false
+		for _, k := range kept {
+			repeat = repeat || strings.Contains(k.Error(), e.Error())
+		}
+		if !repeat {
+			kept = append(kept, e)
 		}
 	}
-	if len(errs) > 1 {
-		var kept []error
-		for _, e := range errs {
-			if e != io.EOF && !errors.Is(e, remote.ErrStreamAbandoned) {
-				kept = append(kept, e)
-			}
-		}
-		if len(kept) > 0 {
-			errs = kept
-		}
+	if len(kept) == 0 {
+		// Nothing says why: report what there is, whole.
+		kept = all
 	}
-	switch len(errs) {
+	switch len(kept) {
 	case 0:
 		return nil
 	case 1:
-		return errs[0]
+		return kept[0]
 	}
-	rest := make([]string, 0, len(errs)-1)
-	for _, e := range errs[1:] {
+	rest := make([]string, 0, len(kept)-1)
+	for _, e := range kept[1:] {
 		rest = append(rest, e.Error())
 	}
-	return fmt.Errorf("%w (also: %s)", errs[0], strings.Join(rest, "; "))
+	return fmt.Errorf("%w (also: %s)", kept[0], strings.Join(rest, "; "))
 }
 
 func (r *runner) runTransfer(ctx context.Context) error {

@@ -28,28 +28,40 @@ func TestPumpError(t *testing.T) {
 	short := errors.New("stream tar/recv:1: Process exited with status 1: unexpected EOF")
 	abandoned := fmt.Errorf("stream tar/send:1: %w", remote.ErrStreamAbandoned)
 	link := errors.New("write: connection lost: keepalive timed out")
+	srcLink := errors.New("connection to laptop.example lost: keepalive timed out")
+	srcLinkClose := fmt.Errorf("stream tar/send:1: wait: %w: ", srcLink)
+	localSend := errors.New("send entry 750: open /home/alice/x/gone.txt: no such file or directory")
+	localRecv := errors.New("receive entry 746 (/home/bob/x/a.txt): unexpected EOF")
+	localFull := errors.New("receive entry 12: write /home/bob/staging/12.part: no space left on device")
 	for _, tc := range []struct {
 		name              string
-		copy, src, dst    error
+		read, write       error
+		src, dst          error
 		want              string
 		wantIs, wantIsNot error
-		wantNil           bool
 	}{
-		{name: "nothing failed", wantNil: true},
-		{name: "the destination died: its reason, not the copy's bare EOF nor our own abandoning of the source",
-			copy: io.EOF, src: abandoned, dst: reason, want: reason.Error(), wantIs: reason, wantIsNot: remote.ErrStreamAbandoned},
-		{name: "the source failed part-way: its reason leads, the destination's short stream follows",
+		{name: "nothing failed"},
+		{name: "a remote destination died: its reason, not the write's bare EOF nor our own abandoning of the source",
+			write: io.EOF, src: abandoned, dst: reason, want: reason.Error(), wantIs: reason, wantIsNot: remote.ErrStreamAbandoned},
+		{name: "a remote source failed part-way: its reason leads, the destination's short stream follows",
 			src: srcFailed, dst: short, want: srcFailed.Error() + " (also: " + short.Error() + ")", wantIs: srcFailed},
+		{name: "a local source failed: it says so through Read and again from Close; it leads, once",
+			read: localSend, src: localSend, dst: localRecv, want: localSend.Error() + " (also: " + localRecv.Error() + ")", wantIs: localSend},
+		{name: "a local destination failed: it says so through Write and again from Close; once",
+			write: localFull, src: abandoned, dst: localFull, want: localFull.Error(), wantIs: localFull},
+		{name: "the link to a remote source was lost: that leads, ahead of the destination's short stream",
+			read: srcLink, src: srcLinkClose, dst: short,
+			want: srcLinkClose.Error() + " (also: " + short.Error() + ")", wantIs: srcLink},
 		{name: "only the destination's Close failed", dst: reason, want: reason.Error(), wantIs: reason},
-		{name: "a copy error that says something is kept",
-			copy: link, src: abandoned, dst: reason, want: reason.Error() + " (also: " + link.Error() + ")", wantIs: reason},
-		{name: "a bare EOF is still reported when it is all there is", copy: io.EOF, want: "EOF", wantIs: io.EOF},
+		{name: "a write error that says something is kept",
+			write: link, src: abandoned, dst: reason, want: reason.Error() + " (also: " + link.Error() + ")", wantIs: reason},
+		{name: "a bare EOF is still reported when it is all there is", write: io.EOF, want: "EOF", wantIs: io.EOF},
 		{name: "abandoned is still reported when it is all there is besides the EOF",
-			copy: io.EOF, src: abandoned, want: abandoned.Error() + " (also: EOF)", wantIs: remote.ErrStreamAbandoned},
+			write: io.EOF, src: abandoned, want: "EOF (also: " + abandoned.Error() + ")", wantIs: io.EOF},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := pumpError(tc.copy, tc.src, tc.dst)
-			if tc.wantNil {
+			err := pumpError(tc.read, tc.write, tc.src, tc.dst)
+			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("pumpError = %v, want nil", err)
 				}
