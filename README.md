@@ -598,18 +598,33 @@ test/integration/build.sh && go test -tags integration ./test/integration/ -v   
 ```
 
 The `tmuxlive`, `integration` and `realclaude` suites are all opt-in build
-tags: a plain `go test ./...` never starts a tmux server, a container or a
-real Claude. CI runs `tmuxlive` over the same `./internal/...` as above on
-every push, and the tagged docker suites on their own schedule.
+tags: a plain `go test ./...` never starts a container or a real Claude. It
+does start one throwaway tmux server when `tmux` is installed
+(`test/fakeclaude`'s `TestTmuxField`); the `tmuxlive` tests start more. CI
+runs `tmuxlive` over the same `./internal/...` as above on every push, and
+the tagged docker suites on their own schedule.
 
-The `tmuxlive` tests need `tmux` on `PATH` (they skip without it) and never
-touch your own tmux server: each starts a private one with `-f /dev/null`
-on a socket of its own, and kills it when the test ends. A unix socket's
-path is limited to about 107 bytes, so when the test's temp directory is too
-long for one (a long `$TMPDIR`), the socket goes in a private directory
-under `$XDG_RUNTIME_DIR`, `/run/user/<uid>`, `/tmp` or `/var/tmp` instead,
-which is removed with it (`internal/testsock`). No `TMPDIR` override is
-needed. To check for timing-dependent failures, repeat just those tests:
+No test touches your own tmux servers, with or without a tag, and whether or
+not you run them from inside tmux:
+
+- Every package whose tests can reach tmux runs them behind
+  `testsock.Main` (its `TestMain`), which unsets `$TMUX` and `$TMUX_PANE`
+  and points `$TMUX_TMPDIR` at an empty private directory, for the test
+  binary and everything it starts. `internal/cli`, which reads those from
+  the environment a test hands it, also refuses (panics) under test on an
+  environment that leads to a server no test started.
+- A test that needs a real server starts its own (`testsock.TmuxServer`)
+  with `-f /dev/null`, on a socket in a directory made for that test and
+  always named with `-S`. The server is killed when the test ends, and the
+  test fails if it or a pane's process is still running afterwards.
+
+A unix socket's path is limited to about 107 bytes. When a test's temp
+directory is too long for one (a long `$TMPDIR`), its sockets go in a private
+directory under `$XDG_RUNTIME_DIR`, or else `/run/user/<uid>`, which is
+removed with them (`internal/testsock`); that fallback never writes in
+`/tmp`. No `TMPDIR` override is needed. With neither directory usable those tests skip, and
+under `CI=true` they fail instead. To check for timing-dependent failures,
+repeat just the `tmuxlive` tests:
 
 ```sh
 go test -race -count=20 -tags tmuxlive ./internal/tmuxx/ ./internal/remote/ ./internal/orchestrate/ \
