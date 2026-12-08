@@ -417,7 +417,8 @@ func (r *runner) destConfigDir() string {
 // manifest's hash has moved on, the difference is (also) the source's, and
 // calling it settled would leave the old content in place without a word.
 // That case is not settled; what happens to it depends on the destination's
-// copy, which only the destination can judge (transfer/update.go):
+// copy, which only the destination can judge (transfer/update.go). For a
+// working-tree file:
 //
 //	source     destination's copy            status              outcome
 //	unchanged  as installed                  present-same        nothing to do
@@ -426,9 +427,21 @@ func (r *runner) destConfigDir() string {
 //	changed    as installed                  update-candidate,   the newer copy is sent and
 //	                                         then staged-update  replaces it (nothing is lost)
 //	changed    changed                       present-different   install stops and names the
-//	                                                             file (bothChanged)
+//	                                                             file (changedSinceInstall)
 //	changed    gone                          absent              the newer copy is installed
-//	changed    already the source's new one  present-same        nothing to do
+//	changed    already the source's new one  present-same        nothing to do; the recorded
+//	                                                             hash becomes the new one
+//
+// A file inside a git directory is never replaced: when the source changed
+// one (it committed), install stops and says so (changedSinceInstall).
+//
+// "Unchanged" needs the recorded hash to be right, and a remote Install
+// that replaced a file and then failed on a later entry returns no report,
+// so the record can lag behind what the destination holds. Whenever an
+// installed entry reads present-same — the destination's copy IS the
+// manifest's at this moment — the recorded hash is therefore set to the
+// manifest's. Without that, a later edit on the destination alone would
+// read as a change on both hosts.
 //
 // An entry installed by a version that did not record hashes is not settled
 // either: nothing says whose change it is.
@@ -444,11 +457,19 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 	}
 	set := map[int]bool{}
 	var ids []int
+	refreshed := false
 	for _, e := range m.Entries {
-		if !installed[e.ID] || st[e.ID] != transfer.PresentDifferent {
+		if !installed[e.ID] || (e.Category != session.CatRepo && e.Category != session.CatWorktree) {
 			continue
 		}
-		if e.Category != session.CatRepo && e.Category != session.CatWorktree {
+		if st[e.ID] == transfer.PresentSame && e.IsRegular() && r.p.InstalledHashes[e.ID] != e.SHA256 {
+			if r.p.InstalledHashes == nil {
+				r.p.InstalledHashes = map[int]string{}
+			}
+			r.p.InstalledHashes[e.ID] = e.SHA256
+			refreshed = true
+		}
+		if st[e.ID] != transfer.PresentDifferent {
 			continue
 		}
 		if was, ok := r.p.InstalledHashes[e.ID]; (!ok || was != e.SHA256) && !transfer.IsGitIndex(e.Dst) {
@@ -457,11 +478,14 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 		set[e.ID] = true
 		ids = append(ids, e.ID)
 	}
-	if !sameIDs(ids, r.p.SettledIDs) {
+	changed := !sameIDs(ids, r.p.SettledIDs)
+	if changed {
 		for _, id := range ids {
 			r.logf("install: %s was installed by this job and has changed on the destination since; leaving it as it is", mustEntry(m, id).Dst)
 		}
 		r.p.SettledIDs = ids
+	}
+	if changed || refreshed {
 		if err := r.persist(ctx); err != nil {
 			return nil, err
 		}
@@ -469,44 +493,74 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 	return set, nil
 }
 
-// bothChanged is the stop for a repository file this job installed that has
-// since changed on BOTH hosts: the manifest's hash is no longer the one
-// recorded when it was installed (the source moved on), and the destination
-// reports its copy present-different — which, for such a file, means it is
-// no longer the copy this job placed (one that still is reads
-// update-candidate or staged-update, and is replaced). Neither version may
-// be overwritten without a word, so install does not start; every such file
-// is named, since the user has to decide each one.
+// changedSinceInstall is the stop for repository files this job installed
+// whose content on the source is no longer what was installed (the
+// manifest's hash is not the recorded one) and which the destination will
+// not replace. Install does not start: nothing may be overwritten without a
+// word, and nothing is placed around a file that cannot follow. Every such
+// file is named, since the user has to decide each one. There are two
+// kinds, with different things to say.
 //
-// Left to the destination, this would end in the same place — Install
+// A file inside a git directory (transfer.InGitDir) means the source's
+// REPOSITORY changed: it committed, or moved a ref, or changed its
+// configuration. `continue` sends the content of the files listed when the
+// transfer was planned, so the objects a new commit created are not among
+// them, and a ref installed without them would leave the destination
+// repository broken. That is reported first, alone: it is the reason, and
+// it ends this job. (The index is the exception it always was: once
+// installed it is the destination's, see settled.)
+//
+// A working-tree file that reads present-different is one the destination
+// does not regard as the copy this job placed (one it does reads
+// update-candidate or staged-update, and is replaced). Usually that is an
+// edit made on the destination, so both hosts changed it — but the driver
+// cannot tell that from the destination having no usable record of the
+// install, and the message does not claim to.
+//
+// Left to the destination, either would end in the same place — Install
 // refuses a present-different entry — but with a message about --force and
-// diverged session copies, which says nothing true about this case.
-func (r *runner) bothChanged(m *transfer.Manifest, st map[int]transfer.Status, settled map[int]bool) error {
+// diverged session copies, which says nothing true about these cases.
+func (r *runner) changedSinceInstall(m *transfer.Manifest, st map[int]transfer.Status, settled map[int]bool) error {
 	installed := make(map[int]bool, len(r.p.InstalledIDs))
 	for _, id := range r.p.InstalledIDs {
 		installed[id] = true
 	}
-	var names []string
+	var repo, files []string
 	for _, e := range m.Entries {
-		if !installed[e.ID] || settled[e.ID] || st[e.ID] != transfer.PresentDifferent {
+		if !installed[e.ID] || settled[e.ID] || st[e.ID] == transfer.PresentSame {
 			continue
 		}
 		if e.Category != session.CatRepo && e.Category != session.CatWorktree {
 			continue
 		}
-		if was, ok := r.p.InstalledHashes[e.ID]; ok && was != e.SHA256 {
-			names = append(names, e.Dst)
+		if was, ok := r.p.InstalledHashes[e.ID]; !ok || was == e.SHA256 {
+			continue
+		}
+		switch {
+		case transfer.InGitDir(e.Dst):
+			repo = append(repo, e.Dst)
+		case st[e.ID] == transfer.PresentDifferent:
+			files = append(files, e.Dst)
 		}
 	}
-	if len(names) == 0 {
-		return nil
+	if len(repo) > 0 {
+		return fmt.Errorf("install: the source's repository changed after this job installed it on %s (new commits, or changed refs or configuration: %s). `continue` sends the content of the files that were listed when the transfer was planned and cannot carry repository history, so nothing was installed again and the destination's repository is as this job left it. Abandon this job together with what it installed (claude-teleport abandon %s --delete-destination-files) and teleport again",
+			r.p.DestInfo.Hostname, someOf(repo, 5), r.j.ID)
 	}
-	const show = 10
+	if len(files) > 0 {
+		return fmt.Errorf("install: %d file(s) this job installed are newer on the source, and the destination's copy is not the one this job is recorded as having installed there (it was changed on the destination too, or the destination has no usable record of installing it), so neither is overwritten: %s. To take the source's version, move the destination's copy out of the way and run continue again",
+			len(files), someOf(files, 10))
+	}
+	return nil
+}
+
+// someOf joins the first show names, and says how many more there are.
+func someOf(names []string, show int) string {
 	list := strings.Join(names[:min(len(names), show)], ", ")
 	if len(names) > show {
 		list += fmt.Sprintf(" and %d more", len(names)-show)
 	}
-	return fmt.Errorf("install: %d file(s) this job installed have since changed on BOTH hosts — the source has a newer version, and the destination's copy is no longer the one that was installed — so neither is overwritten: %s. To take the source's version, move the destination's copy out of the way and run continue again", len(names), list)
+	return list
 }
 
 // foldInstalledIDs unions rep's fresh placements into Plan.InstalledIDs —
@@ -583,7 +637,7 @@ func (r *runner) installManifest(ctx context.Context) (*transfer.Manifest, error
 	if err != nil {
 		return nil, err
 	}
-	if err := r.bothChanged(m, st, settled); err != nil {
+	if err := r.changedSinceInstall(m, st, settled); err != nil {
 		return nil, err
 	}
 	d := r.deferred()

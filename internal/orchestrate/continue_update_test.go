@@ -21,10 +21,22 @@ import (
 // and rebuilds the manifest from the source's files as they are then.
 func installedThenFailedAtStart(t *testing.T) (src, dst *host, srcFile, dstFile string) {
 	t.Helper()
+	return installedThenFailedAtStartIn(t, "")
+}
+
+// installedThenFailedAtStartIn is installedThenFailedAtStart with the
+// session in the linked worktree at rel (below the main checkout) when rel
+// is not "": scratch.txt is then in that worktree.
+func installedThenFailedAtStartIn(t *testing.T, rel string) (src, dst *host, srcFile, dstFile string) {
+	t.Helper()
 	src = newHost(t, "laptop.example", "alice", newFakeTmux())
 	dst = newHostEnv(t, "big-storage.example", "bob", newFakeTmux(), "FAKECLAUDE_TRUST_PROMPT=1")
 	cwd := filepath.Join(src.paths.Home, "proj")
 	makeRepo(t, cwd)
+	if rel != "" {
+		gitc(t, cwd, "worktree", "add", "-q", "-b", "feat", filepath.Join(cwd, rel))
+		cwd = filepath.Join(cwd, rel)
+	}
 	srcFile = filepath.Join(cwd, "scratch.txt")
 	if err := os.WriteFile(srcFile, []byte("v1 from source\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -50,7 +62,7 @@ func installedThenFailedAtStart(t *testing.T) (src, dst *host, srcFile, dstFile 
 	if name, _ := FailedStep(j); runErr == nil || name != "start" {
 		t.Fatalf("attempt 1: want a failure at start, got %v at %q", runErr, name)
 	}
-	dstFile = filepath.Join(dst.paths.Home, "proj", "scratch.txt")
+	dstFile = filepath.Join(dst.paths.Home, "proj", rel, "scratch.txt")
 	if got := readFile(t, dstFile); got != "v1 from source\n" {
 		t.Fatalf("fixture: destination holds %q after the first attempt", got)
 	}
@@ -131,7 +143,7 @@ func TestContinueStopsWhenBothSidesChangedAnInstalledFile(t *testing.T) {
 	if st.Status == job.Done {
 		t.Fatal("install is reported done")
 	}
-	for _, want := range []string{dstFile, "BOTH hosts", "neither is overwritten"} {
+	for _, want := range []string{dstFile, "newer on the source", "changed on the destination too", "neither is overwritten"} {
 		if !strings.Contains(st.Error, want) {
 			t.Errorf("the stop lacks %q: %s", want, st.Error)
 		}
@@ -241,10 +253,10 @@ func TestFoldInstalledIDsRecordsUpdates(t *testing.T) {
 	}
 }
 
-// bothChanged names every file, and only files it can say it about: ones
+// The stop names every file, and only files it can say it about: ones
 // this job installed, with a recorded hash the manifest no longer has,
 // that the destination reports present-different.
-func TestBothChangedNamesOnlyFilesChangedOnBothHosts(t *testing.T) {
+func TestChangedSinceInstallNamesOnlyFilesItCanSpeakFor(t *testing.T) {
 	m := &transfer.Manifest{Entries: []transfer.Entry{
 		{ID: 0, Dst: "/r/never-installed", Category: session.CatRepo, SHA256: "h0-now"},
 		{ID: 1, Dst: "/r/both", Category: session.CatRepo, SHA256: "h1-now"},
@@ -271,11 +283,11 @@ func TestBothChangedNamesOnlyFilesChangedOnBothHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = r.bothChanged(m, st, settled)
+	err = r.changedSinceInstall(m, st, settled)
 	if err == nil {
 		t.Fatal("no stop")
 	}
-	for _, want := range []string{"2 file(s)", "/r/both, /r/w/both", "BOTH hosts"} {
+	for _, want := range []string{"2 file(s)", "/r/both, /r/w/both", "newer on the source"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q: %v", want, err)
 		}
@@ -286,7 +298,19 @@ func TestBothChangedNamesOnlyFilesChangedOnBothHosts(t *testing.T) {
 		}
 	}
 	st[1], st[2] = transfer.PresentSame, transfer.UpdateCandidate
-	if err := r.bothChanged(m, st, settled); err != nil {
+	if err := r.changedSinceInstall(m, st, settled); err != nil {
 		t.Errorf("nothing changed on both hosts, yet: %v", err)
+	}
+	// A file in a git directory that the source changed is the source's
+	// REPOSITORY having changed. That is said instead, and alone.
+	m.Entries = append(m.Entries, transfer.Entry{ID: 8, Dst: "/r/.git/refs/heads/main", Category: session.CatRepo, SHA256: "h8-now"})
+	p.InstalledIDs, p.InstalledHashes[8] = append(p.InstalledIDs, 8), "h8-then"
+	st[1], st[8] = transfer.PresentDifferent, transfer.PresentDifferent
+	err = r.changedSinceInstall(m, st, settled)
+	if err == nil || !strings.Contains(err.Error(), "repository changed") || !strings.Contains(err.Error(), "/r/.git/refs/heads/main") || !strings.Contains(err.Error(), "abandon "+sid+" --delete-destination-files") {
+		t.Errorf("repository change: %v", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), "/r/both") || strings.Contains(err.Error(), "changed on the destination")) {
+		t.Errorf("the repository stop speaks of working-tree files: %v", err)
 	}
 }
