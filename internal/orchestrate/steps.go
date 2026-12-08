@@ -547,7 +547,7 @@ func (r *runner) changedSinceInstall(m *transfer.Manifest, st map[int]transfer.S
 		}
 	}
 	if len(repo) > 0 {
-		return fmt.Errorf("install: the source's repository changed after this job installed it on %s (new commits, or changed refs or configuration: %s). `continue` sends the content of the files that were listed when the transfer was planned and cannot carry repository history, so nothing was installed again and the destination's repository is as this job left it. Abandon this job together with what it installed (claude-teleport abandon %s --delete-destination-files) and teleport again",
+		return fmt.Errorf("install: the source's repository changed after this job installed it on %s (new commits, or changed refs or configuration: %s). `continue` sends the content of the files that were listed when the transfer was planned and cannot carry repository history, so nothing was installed again and the destination's repository is as this job left it. Abandon this job together with what it installed (claude-teleport abandon %s --delete-destination-files) and teleport again. The abandon deletes only what is still as this job left it: whatever was changed or added on the destination since is kept, and has to be moved away by hand before the next teleport",
 			r.p.DestInfo.Hostname, someOf(repo, 5), r.j.ID)
 	}
 	if len(files) > 0 {

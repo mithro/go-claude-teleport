@@ -203,21 +203,11 @@ func TestContinueAfterMakingTheCopiesIdenticalTheFileIsTheDestinations(t *testin
 	}
 }
 
-// What the repository stop tells the user to do works: with the job
-// abandoned and what it installed removed, a new teleport plans the whole
-// repository again, commits included. (Abandoning WITHOUT removing the
-// files does not: the next teleport then finds a checkout that still holds
-// the first attempt's uncommitted files, and refuses it as not clean.)
-func TestAfterARepositoryStopANewTeleportCarriesTheCommits(t *testing.T) {
-	src, dst, srcFile, dstFile := installedThenFailedAtStart(t)
-	write(t, srcFile, "v2 committed on source\n")
-	gitc(t, filepath.Dir(srcFile), "add", "scratch.txt")
-	gitc(t, filepath.Dir(srcFile), "commit", "-q", "-m", "second commit on the source")
-	p, st := continueOnce(t, src, dst)
-	if !strings.Contains(st.Error, "the source's repository changed") {
-		t.Fatalf("fixture: no repository stop: %v %q", st.Status, st.Error)
-	}
-	// abandon --delete-destination-files, as far as the destination goes.
+// abandonDeletingFiles is `abandon <sid> --delete-destination-files` as far
+// as the destination goes — the two calls the command makes there, in its
+// order — and returns what is then left below the destination's proj.
+func abandonDeletingFiles(t *testing.T, dst *host, p *Plan) (left []string) {
+	t.Helper()
 	ctx := context.Background()
 	m, err := transfer.Load(p.ManifestPath)
 	if err != nil {
@@ -229,14 +219,122 @@ func TestAfterARepositoryStopANewTeleportCarriesTheCommits(t *testing.T) {
 	if _, err := dst.ep.DeleteInstalled(ctx, m, p.InstalledIDs); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(dstFile); !os.IsNotExist(err) {
-		t.Fatalf("fixture: the installed file is still there (err=%v)", err)
+	root := filepath.Join(dst.paths.Home, "proj")
+	filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(root, path)
+			left = append(left, rel)
+		}
+		return nil
+	})
+	return left
+}
+
+// repositoryStop brings a job to the stop: installed (in the main checkout,
+// or in a linked worktree at rel), failed at start, then a commit on the
+// source, then a `continue`. touch runs on the destination's checkout in
+// between.
+func repositoryStop(t *testing.T, rel string, touch func(dstDir string)) (src, dst *host, p *Plan) {
+	t.Helper()
+	src, dst, srcFile, dstFile := installedThenFailedAtStartIn(t, rel)
+	if touch != nil {
+		touch(filepath.Dir(dstFile))
 	}
-	p, err = Preflight(ctx, baseOptions(), src.ep, dst.ep, sid)
-	if err != nil {
-		t.Fatalf("a new teleport after abandoning: %v", err)
+	write(t, srcFile, "v2 committed on source\n")
+	gitc(t, filepath.Dir(srcFile), "add", "scratch.txt")
+	gitc(t, filepath.Dir(srcFile), "commit", "-q", "-m", "second commit on the source")
+	p, st := continueOnce(t, src, dst)
+	if !strings.Contains(st.Error, "the source's repository changed") {
+		t.Fatalf("fixture: no repository stop: %v %q", st.Status, st.Error)
 	}
-	if p.Git == nil || p.Git.Mode != gitx.ModeFreshMain {
-		t.Errorf("git plan = %+v, want the whole repository again (fresh-main)", p.Git)
+	if !strings.Contains(st.Error, "--delete-destination-files") || !strings.Contains(st.Error, "by hand") {
+		t.Errorf("the stop does not say what to do, or that changed files stay: %q", st.Error)
+	}
+	return src, dst, p
+}
+
+// What the repository stop tells the user to do works: with the job
+// abandoned and what it installed removed, a new teleport plans the whole
+// repository again, commits included. (Abandoning WITHOUT removing the
+// files does not: the next teleport then finds a checkout that still holds
+// the first attempt's uncommitted files, and refuses it as not clean.)
+//
+// It has to work on a destination as a job really leaves it and as a user
+// really finds it: with a linked worktree, whose two path files this job's
+// own git-attach rewrote after install placed them, and after somebody ran
+// `git status` there, which rewrites the index without staging anything.
+// Neither is a change anybody made, and a file left behind for it — a .git
+// holding only an index — used to break the next teleport with an internal
+// error.
+func TestAfterARepositoryStopANewTeleportCarriesTheCommits(t *testing.T) {
+	for _, rel := range []string{"", filepath.Join(".worktrees", "feat")} {
+		for name, touch := range map[string]func(string){
+			"untouched":        nil,
+			"after git status": func(dir string) { gitc(t, dir, "status", "--short") },
+		} {
+			t.Run(name+" "+rel, func(t *testing.T) {
+				src, dst, p := repositoryStop(t, rel, touch)
+				if left := abandonDeletingFiles(t, dst, p); len(left) > 0 {
+					t.Fatalf("left on the destination: %v", left)
+				}
+				p, err := Preflight(context.Background(), baseOptions(), src.ep, dst.ep, sid)
+				if err != nil {
+					t.Fatalf("a new teleport after abandoning: %v", err)
+				}
+				if p.Git == nil || p.Git.Mode != gitx.ModeFreshMain {
+					t.Errorf("git plan = %+v, want the whole repository again (fresh-main)", p.Git)
+				}
+			})
+		}
+	}
+}
+
+// What somebody DID change on the destination is kept by the abandon — an
+// edited file, an index with something staged in it — and the next teleport
+// then says so: a refusal that names the place and what to do, never an
+// internal error.
+func TestAfterARepositoryStopWhatChangedOnTheDestinationIsKeptAndNamed(t *testing.T) {
+	for _, rel := range []string{"", filepath.Join(".worktrees", "feat")} {
+		index := filepath.Join(".git", "index")
+		if rel != "" {
+			index = filepath.Join(".git", "worktrees", "feat", "index")
+		}
+		for name, tc := range map[string]struct {
+			touch func(dir string)
+			keep  string // relative to proj
+			says  string
+		}{
+			"an edited file": {
+				func(dir string) { write(t, filepath.Join(dir, "README.md"), "edited on the destination\n") },
+				filepath.Join(rel, "README.md"), "already exists",
+			},
+			"something staged": {
+				func(dir string) {
+					write(t, filepath.Join(dir, "made-here.txt"), "made on the destination\n")
+					gitc(t, dir, "add", "made-here.txt")
+				},
+				index, "has a .git that is not a repository",
+			},
+		} {
+			t.Run(name+" "+rel, func(t *testing.T) {
+				src, dst, p := repositoryStop(t, rel, tc.touch)
+				left := abandonDeletingFiles(t, dst, p)
+				kept := false
+				for _, l := range left {
+					kept = kept || l == tc.keep
+				}
+				if !kept {
+					t.Fatalf("%s was not kept; left: %v", tc.keep, left)
+				}
+				_, err := Preflight(context.Background(), baseOptions(), src.ep, dst.ep, sid)
+				var re *RefusedError
+				if !errors.As(err, &re) || !strings.Contains(re.Reason, tc.says) || !strings.Contains(re.Reason, "move") {
+					t.Fatalf("the next teleport: %v; want a refusal saying %q and what to do", err, tc.says)
+				}
+				if tc.says != "already exists" && !strings.Contains(re.Reason, filepath.Join(dst.paths.Home, "proj", tc.keep)) {
+					t.Errorf("the refusal does not name what is left: %s", re.Reason)
+				}
+			})
+		}
 	}
 }

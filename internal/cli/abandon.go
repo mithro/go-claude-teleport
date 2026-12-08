@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -211,5 +212,38 @@ func deleteInstalledFiles(ctx context.Context, a *app, p *orchestrate.Plan, dst 
 		fmt.Fprintf(a.stdout, "deleted %s\n", d)
 	}
 	fmt.Fprintf(a.stdout, "%d file(s) that this job installed and were unchanged since were deleted\n", len(deleted))
+	if left := notDeleted(m, p.InstalledIDs, deleted); err == nil && len(left) > 0 {
+		shown := left
+		more := ""
+		if len(shown) > 10 {
+			shown, more = shown[:10], fmt.Sprintf(" and %d more", len(left)-10)
+		}
+		fmt.Fprintf(a.stdout, "%d file(s) that this job installed were NOT deleted, because they are no longer as it left them (changed on %s since, or already gone): %s%s\n",
+			len(left), p.DestInfo.Hostname, strings.Join(shown, ", "), more)
+		fmt.Fprintf(a.stdout, "whatever was changed or added on %s is kept; move it away by hand before teleporting this session there again\n", p.DestInfo.Hostname)
+	}
 	return err
+}
+
+// notDeleted lists the files (not directories) among the manifest entries
+// ids that the destination did not report deleting. The destination
+// deletes only what is still as the job left it, so each of these was
+// changed there since, or is already gone — the driver cannot tell which,
+// and says both.
+func notDeleted(m *transfer.Manifest, ids []int, deleted []string) []string {
+	gone := make(map[string]bool, len(deleted))
+	for _, d := range deleted {
+		gone[d] = true
+	}
+	want := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	var left []string
+	for _, e := range m.Entries {
+		if want[e.ID] && !e.IsDir() && !gone[e.Dst] {
+			left = append(left, e.Dst)
+		}
+	}
+	return left
 }
