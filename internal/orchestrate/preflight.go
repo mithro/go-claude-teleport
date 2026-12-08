@@ -51,6 +51,15 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 		return nil, err
 	}
 	sess := p.Session
+	// The session may live in any of the source's config dirs, and the
+	// destination has to be told which of its own to use: root both
+	// endpoints before either is asked about the session (configdir.go).
+	if err := p.bindSource(ctx, src); err != nil {
+		return nil, err
+	}
+	if err := p.bindDest(ctx, o, dst); err != nil {
+		return nil, err
+	}
 	if o.BangMode && sess.State != session.StateRunning {
 		return nil, refusef("!-mode requires the session to be running (it is %s)", sess.State)
 	}
@@ -71,16 +80,38 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 	projectCwd := sess.ProjectCwd()
 
 	// Path map (spec §7.2), longest prefix first.
+	//
+	// addMap never adds a second mapping for one source prefix: the user's
+	// --map entries go in first and win, and NewPathMap treats a duplicate
+	// From as a programming error.
 	var maps []session.Mapping
-	maps = append(maps, o.Maps...)
+	addMap := func(from, to string) {
+		for _, m := range maps {
+			if filepath.Clean(m.From) == filepath.Clean(from) {
+				return
+			}
+		}
+		maps = append(maps, session.Mapping{From: from, To: to})
+	}
+	for _, m := range o.Maps {
+		addMap(m.From, m.To)
+	}
 	if o.DestPath != "" {
-		maps = append(maps, session.Mapping{From: projectCwd, To: o.DestPath})
+		addMap(projectCwd, o.DestPath)
 	}
 	if p.SourceInfo.Home != p.DestInfo.Home {
-		maps = append(maps, session.Mapping{From: p.SourceInfo.Home, To: p.DestInfo.Home})
+		addMap(p.SourceInfo.Home, p.DestInfo.Home)
 	}
 	if p.SourceInfo.DataDir != p.DestInfo.DataDir {
-		maps = append(maps, session.Mapping{From: p.SourceInfo.DataDir, To: p.DestInfo.DataDir})
+		addMap(p.SourceInfo.DataDir, p.DestInfo.DataDir)
+	}
+	// The session's files sit under the source's config dir and belong
+	// under the destination's. The two differ whenever the profiles do —
+	// ~/.claude-work here, ~/.claude there — even on hosts with the same
+	// home, and without this mapping every session file kept its source
+	// path, which the destination refuses as "not under config dir".
+	if !sameDir(p.SourceInfo.ConfigDir, p.DestInfo.ConfigDir) {
+		addMap(p.SourceInfo.ConfigDir, p.DestInfo.ConfigDir)
 	}
 	p.PathMap = session.NewPathMap(maps...)
 	p.DestCwd = p.PathMap.ApplyPath(projectCwd)
@@ -98,7 +129,7 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 	srcProjectDir := src.Paths().ProjectDir(projectCwd)
 	dstProjectDir := dst.Paths().ProjectDir(p.DestCwd)
 	if srcProjectDir != dstProjectDir {
-		maps = append(maps, session.Mapping{From: srcProjectDir, To: dstProjectDir})
+		addMap(srcProjectDir, dstProjectDir)
 		p.PathMap = session.NewPathMap(maps...)
 	}
 	p.DestCapture = filepath.Join(job.Dir(p.DestInfo.DataDir, jobID), "capture.txt")

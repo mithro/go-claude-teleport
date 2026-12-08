@@ -1,0 +1,265 @@
+package orchestrate
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/mithro/go-claude-teleport/internal/job"
+	"github.com/mithro/go-claude-teleport/internal/remote"
+	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/transfer"
+)
+
+// A host can hold several Claude config dirs (claude-profile's
+// ~/.claude-NAME profiles) and a session lives in exactly one. An endpoint
+// is rooted at one config dir at a time, so before anything else is asked
+// of it, each endpoint has to be moved to the one this teleport is about:
+// the source's is wherever the session was found, the destination's is
+// chosen below. Both are recorded in Options so that every later process
+// working on the job — the detached runner, continue, abandon — roots its
+// endpoints the same way (Bind).
+
+// Bind re-roots both endpoints at the config dirs o records. It is a no-op
+// for an endpoint already there, and for a side o says nothing about (a
+// plan stored by a version that predates profiles).
+func Bind(ctx context.Context, o Options, src, dst remote.Endpoint) error {
+	if err := useConfigDir(ctx, src, o.SourceConfigDir); err != nil {
+		return fmt.Errorf("source config dir: %w", err)
+	}
+	if err := useConfigDir(ctx, dst, o.DestConfigDir); err != nil {
+		return fmt.Errorf("destination config dir: %w", err)
+	}
+	return nil
+}
+
+func useConfigDir(ctx context.Context, ep remote.Endpoint, dir string) error {
+	if dir == "" || sameDir(ep.Paths().ConfigDir, dir) {
+		return nil
+	}
+	return ep.UseConfigDir(ctx, dir)
+}
+
+func sameDir(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+
+func holds(profiles []session.Profile, dir string) bool {
+	for _, p := range profiles {
+		if sameDir(p.Dir, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func profileDirs(profiles []session.Profile) string {
+	dirs := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		dirs = append(dirs, p.Dir)
+	}
+	return strings.Join(dirs, ", ")
+}
+
+// describeDir names a config dir for a message: "DIR (profile NAME)".
+func describeDir(home, dir string) string {
+	if name := session.ProfileName(home, dir); name != "" {
+		return fmt.Sprintf("%s (profile %s)", dir, name)
+	}
+	return dir
+}
+
+// bindSource roots the source endpoint where the session was found
+// (ResolveSession looks in every config dir) and records it.
+func (p *Plan) bindSource(ctx context.Context, src remote.Endpoint) error {
+	dir := p.Session.Paths.ConfigDir
+	if dir == "" {
+		dir = src.Paths().ConfigDir
+	}
+	if err := useConfigDir(ctx, src, dir); err != nil {
+		return err
+	}
+	p.Options.SourceConfigDir = dir
+	p.SourceInfo.ConfigDir = dir
+	return nil
+}
+
+// bindDest chooses the destination's config dir, roots the destination
+// endpoint there and records the choice and the reason for it.
+//
+// In order:
+//  1. what the user asked for (--dest-config-dir, --dest-profile);
+//  2. where the session already is on the destination — a second copy in
+//     another profile would fork it, and is exactly how a re-run used to
+//     leave a duplicate in ~/.claude;
+//  3. the profile with the same name as the source's, when the
+//     destination has one — an account's sessions stay with that account;
+//  4. the config dir the destination's own environment names.
+//
+// Refused, with the profiles to choose from, when the answer cannot work:
+// an unknown profile, a session that already lives somewhere else than
+// the user asked for, one that lives in several places, and the default
+// config dir of a host whose `claude` is claude-profile's launcher — it
+// keeps ~/.claude for Claude Desktop and will not resume a session there,
+// so the teleport would get all the way to its start step and fail.
+func (p *Plan) bindDest(ctx context.Context, o Options, dst remote.Endpoint) error {
+	host, home := p.DestInfo.Hostname, p.DestInfo.Home
+	profiles := p.DestInfo.Profiles
+	id := p.Session.ID
+	located, err := dst.LocateSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	var want, why string
+	switch {
+	case o.DestConfigDir != "":
+		want, why = filepath.Clean(o.DestConfigDir), "asked for with --dest-config-dir"
+	case o.DestProfile != "":
+		pr, ok := session.FindProfile(profiles, o.DestProfile)
+		if !ok {
+			return refusef("%s has no profile %q (profiles there: %s)", host, o.DestProfile, session.ProfileLabels(profiles))
+		}
+		want, why = pr.Dir, "asked for with --dest-profile"
+	}
+	switch {
+	case want != "":
+		if len(located) > 0 && !holds(located, want) {
+			return refusef("session %s already exists on %s in %s; installing it into %s as well would fork it. Teleport into the profile that has it, or move it first (claude-profile migrate --move)",
+				id.Short(), host, profileDirs(located), describeDir(home, want))
+		}
+	case len(located) == 1:
+		want, why = located[0].Dir, "the session already exists there"
+	case len(located) > 1:
+		return refusef("session %s exists in %d config dirs on %s (%s); say which one to use with --dest-profile NAME or --dest-config-dir DIR",
+			id.Short(), len(located), host, profileDirs(located))
+	default:
+		srcName := session.ProfileName(p.SourceInfo.Home, p.Options.SourceConfigDir)
+		if pr, ok := session.FindProfile(profiles, srcName); ok && srcName != session.DefaultProfile {
+			want, why = pr.Dir, "the profile with the same name as the source's"
+		} else {
+			want, why = dst.Paths().ConfigDir, "the destination's own default"
+			if srcName != "" && srcName != session.DefaultProfile {
+				why = fmt.Sprintf("the destination's own default: it has no profile %q", srcName)
+			}
+		}
+	}
+	if p.DestInfo.ClaudeIsProfileLauncher && sameDir(want, session.DefaultConfigDir(home)) {
+		msg := fmt.Sprintf("`claude` on %s is claude-profile, which keeps %s for Claude Desktop and will not resume a session there; choose a profile with --dest-profile NAME (profiles on %s: %s)",
+			host, want, host, session.ProfileLabels(profiles))
+		if holds(located, want) {
+			msg += fmt.Sprintf(". The session is already in %s: move it into a profile first (claude-profile migrate --move --from default --to NAME %s)", want, id)
+		}
+		return refusef("%s", msg)
+	}
+	if err := useConfigDir(ctx, dst, want); err != nil {
+		if msg, ok := refusalMessage(err); ok {
+			return refusef("%s", msg)
+		}
+		return err
+	}
+	p.Options.DestConfigDir = want
+	p.DestInfo.ConfigDir = want
+	p.DestConfigWhy = why
+	return nil
+}
+
+// adoptMovedSession handles a session that changed config dir on the
+// destination between two runs of one job — typically installed by an
+// earlier attempt and then moved into a profile by hand (claude-profile
+// migrate --move) because the start step could not resume it where it
+// was. Carrying on regardless would find nothing at the planned paths and
+// install the whole session a second time, next to the one that moved.
+//
+// When it now lives in exactly one other config dir, the job follows it
+// there: the plan and the manifest are re-pointed and the destination is
+// re-rooted, so the remaining steps verify and merge against the copy
+// that exists. When it lives in several, the job stops and says so.
+func adoptMovedSession(ctx context.Context, p *Plan, j *job.Journal, src, dst remote.Endpoint, logf func(string, ...any)) error {
+	if p.Session == nil {
+		return nil
+	}
+	located, err := dst.LocateSession(ctx, p.Session.ID)
+	if err != nil {
+		return err
+	}
+	cur := dst.Paths().ConfigDir
+	host, home := p.DestInfo.Hostname, p.DestInfo.Home
+	if len(located) == 0 {
+		return nil
+	}
+	if holds(located, cur) {
+		if len(located) > 1 {
+			logf("note: session %s exists in %d config dirs on %s (%s); this job works on the copy in %s", p.Session.ID.Short(), len(located), host, profileDirs(located), cur)
+		}
+		return nil
+	}
+	if len(located) > 1 {
+		return fmt.Errorf("session %s is no longer in %s on %s: it now exists in %d other config dirs (%s). Nothing was installed again. Remove the copies that should not exist, then run claude-teleport continue %s",
+			p.Session.ID.Short(), cur, host, len(located), profileDirs(located), p.JobID)
+	}
+	to := located[0].Dir
+	logf("session %s is no longer in %s on %s: it was moved to %s. Following it there instead of installing a second copy.", p.Session.ID.Short(), cur, host, describeDir(home, to))
+	if err := dst.UseConfigDir(ctx, to); err != nil {
+		return fmt.Errorf("follow the session to %s: %w", to, err)
+	}
+	if err := p.retargetDest(cur, to); err != nil {
+		return err
+	}
+	raw, err := p.ToJSON()
+	if err != nil {
+		return err
+	}
+	j.Plan = raw
+	if err := j.Save(); err != nil {
+		return err
+	}
+	if err := src.JournalPut(ctx, j); err != nil {
+		return fmt.Errorf("journal put (source): %w", err)
+	}
+	if err := dst.JournalPut(ctx, j); err != nil {
+		return fmt.Errorf("journal put (destination): %w", err)
+	}
+	return nil
+}
+
+// retargetDest re-points everything in the plan that names a path under
+// the destination config dir from to another one: the manifest's
+// destination paths, the path map, and the merge inputs.
+//
+// Only WHERE things go changes. The hashes in the manifest are of content
+// already rewritten for the old directory, and they are left alone: the
+// files that moved are those very bytes, so they still compare equal, and
+// that is what stops them being sent again.
+func (p *Plan) retargetDest(from, to string) error {
+	swap := session.NewPathMap(session.Mapping{From: from, To: to})
+	m, err := transfer.Load(p.ManifestPath)
+	if err != nil {
+		return fmt.Errorf("retarget manifest: %w", err)
+	}
+	for i := range m.Entries {
+		m.Entries[i].Dst = swap.ApplyPath(m.Entries[i].Dst)
+	}
+	for i := range m.PathMap {
+		m.PathMap[i].To = swap.ApplyPath(m.PathMap[i].To)
+	}
+	if err := m.Save(p.ManifestPath); err != nil {
+		return fmt.Errorf("retarget manifest: %w", err)
+	}
+	for i := range p.PathMap {
+		p.PathMap[i].To = swap.ApplyPath(p.PathMap[i].To)
+	}
+	if p.Extras != nil {
+		if p.Extras.IndexEntry != nil {
+			p.Extras.IndexEntry.FullPath = swap.ApplyPath(p.Extras.IndexEntry.FullPath)
+		}
+		for i := range p.Extras.Memory {
+			p.Extras.Memory[i].Dst = swap.ApplyPath(p.Extras.Memory[i].Dst)
+		}
+	}
+	for i := range p.Collisions {
+		p.Collisions[i].Dst = swap.ApplyPath(p.Collisions[i].Dst)
+	}
+	p.Options.DestConfigDir = to
+	p.DestInfo.ConfigDir = to
+	p.DestConfigWhy = "the session was moved there on the destination"
+	return nil
+}
