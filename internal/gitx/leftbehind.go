@@ -95,9 +95,10 @@ type IgnoredPath struct {
 
 // IgnoredSummary is what --include-ignored would add to a fresh-main
 // transfer: every gitignored, untracked file under the main checkout and
-// the session's worktree. The other linked worktrees' checkouts are NOT
-// counted — they never travel, with or without the flag, and are reported
-// separately (OtherWorktree).
+// the session's worktree that the transfer's --exclude patterns do not
+// match. The other linked worktrees' checkouts are NOT counted — they
+// never travel, with or without the flag, and are reported separately
+// (OtherWorktree).
 type IgnoredSummary struct {
 	Files      int           `json:"Files"`
 	Bytes      int64         `json:"Bytes"`
@@ -316,22 +317,25 @@ func (b *walkBudget) spend() error {
 // too large for the budget in its Truncated.
 //
 // It walks exactly as Files does — same matcher, same tracked-file rule,
-// same skipping of the other linked worktrees — so the numbers are what
-// --include-ignored would add, with one exception: --exclude patterns are
-// not known here, so an ignored path that is also excluded is still
-// counted.
-func IgnoredSummaryOf(mainDir, sessionName string, scope IgnoredScope) *IgnoredSummary {
+// same skipping of the other linked worktrees, same --exclude matching
+// (excluded, on the path relative to the checkout being walked) — so the
+// numbers are what --include-ignored would add to THIS transfer: a path
+// that excludes matches is not counted, whether it is an ignored path
+// itself or lies somewhere below an ignored directory, because
+// --include-ignored would not send it either. A path the walk does not
+// count still costs its place in the work budget.
+func IgnoredSummaryOf(mainDir, sessionName string, scope IgnoredScope, excludes []string) *IgnoredSummary {
 	if scope == IgnoredNone {
 		return nil
 	}
 	s := &IgnoredSummary{}
-	if err := s.collect(mainDir, sessionName, scope); err != nil {
+	if err := s.collect(mainDir, sessionName, scope, excludes); err != nil {
 		return &IgnoredSummary{Error: err.Error()}
 	}
 	return s
 }
 
-func (s *IgnoredSummary) collect(mainDir, sessionName string, scope IgnoredScope) error {
+func (s *IgnoredSummary) collect(mainDir, sessionName string, scope IgnoredScope, excludes []string) error {
 	linked, err := linkedWorktrees(filepath.Join(mainDir, ".git"))
 	if err != nil {
 		return err
@@ -384,14 +388,16 @@ func (s *IgnoredSummary) collect(mainDir, sessionName string, scope IgnoredScope
 		}
 		// A traversal only: nothing is built or kept for the files that
 		// are NOT ignored, which are most of them.
-		_, err = walk(walkOptions{root: root, skipDirs: rootSkip, matcher: matcher, tracked: tracked,
+		// An excluded path never reaches onIgnored: walk drops it first,
+		// as it does for the real file listing.
+		_, err = walk(walkOptions{root: root, skipDirs: rootSkip, excludes: excludes, matcher: matcher, tracked: tracked,
 			noEntries: true, onVisit: budget.spend,
 			onIgnored: func(abs, rel string, isDir bool) error {
 				p := IgnoredPath{Path: prefix + rel}
 				if isDir {
 					p.Path += "/"
 				}
-				unreadable, err := p.measure(abs, rootSkip, budget)
+				unreadable, err := p.measure(abs, rel, rootSkip, excludes, budget)
 				s.Unreadable += unreadable
 				// Added even when the budget ran out part-way through it:
 				// what was counted is a true lower bound.
@@ -436,13 +442,18 @@ func (s *IgnoredSummary) add(p IgnoredPath) {
 }
 
 // measure counts the files and bytes at or below abs, never entering a
-// directory in skip, and returns how many paths it could not read. An
+// directory in skip, and returns how many paths it could not read. rel is
+// abs as the walk that found it names it (the slash path within the
+// checkout): what lies below is matched against excludes by the path
+// built on it, with the function walk itself uses, because that is the
+// path the --include-ignored walk would test — an excluded file is not
+// counted and an excluded directory is not entered. An
 // unreadable path is skipped rather than reported as an error: ignored
 // trees are where root-owned build output and container volumes live, and
 // a transfer that does not send them must not fail for being unable to
 // size them. The only error it returns is errBudgetSpent, with what it
 // had counted until then left in p.
-func (p *IgnoredPath) measure(abs string, skip map[string]bool, budget *walkBudget) (unreadable int, err error) {
+func (p *IgnoredPath) measure(abs, rel string, skip map[string]bool, excludes []string, budget *walkBudget) (unreadable int, err error) {
 	err = filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			unreadable++
@@ -453,6 +464,16 @@ func (p *IgnoredPath) measure(abs string, skip map[string]bool, budget *walkBudg
 		}
 		if err := budget.spend(); err != nil {
 			return err
+		}
+		// abs itself was tested by walk before it got here.
+		if len(excludes) > 0 && path != abs {
+			below := strings.TrimPrefix(path, abs+string(filepath.Separator))
+			if excluded(rel+"/"+filepath.ToSlash(below), excludes) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 		}
 		if d.IsDir() {
 			if skip[path] {

@@ -162,6 +162,48 @@ func TestServeGitSourceFactsOp(t *testing.T) {
 	}
 }
 
+// TestServeGitSourceFactsOpExcludes: the --exclude patterns are the op's
+// second optional argument. They reach the source, where the gitignored
+// summary leaves out what they match; left out of the request entirely
+// (what a caller that has none sends), nothing is excluded.
+func TestServeGitSourceFactsOpExcludes(t *testing.T) {
+	p := testPaths(t)
+	repo := t.TempDir()
+	gitc(t, repo, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("cache/\n"), 0o644)
+	gitc(t, repo, "add", ".gitignore")
+	gitc(t, repo, "commit", "-q", "-m", "i")
+	tip := strings.TrimSpace(gitc(t, repo, "rev-parse", "HEAD"))
+	os.MkdirAll(filepath.Join(repo, "cache"), 0o755)
+	os.WriteFile(filepath.Join(repo, "cache", "keep.bin"), []byte("12345"), 0o644)
+	os.WriteFile(filepath.Join(repo, "cache", "drop.tmp"), []byte("123"), 0o644)
+	ep := NewLocal(p, "x", LocalOptions{ProcRoot: "/proc"})
+
+	args := gitSourceFactsArgs{MainDir: repo, IndexRel: ".git/index", Tip: tip, DestTip: tip}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "excludes") {
+		t.Errorf("args without patterns marshal as %s: the argument must stay optional on the wire", raw)
+	}
+	var all gitx.SourceFacts
+	if e := callOp(t, ep, OpGitSourceFacts, args, &all); e != nil {
+		t.Fatal(e)
+	}
+	if all.Ignored == nil || all.Ignored.Files != 2 || all.Ignored.Bytes != 8 {
+		t.Errorf("no patterns: Ignored = %+v, want 2 files, 8 bytes", all.Ignored)
+	}
+	args.Excludes = []string{"*.tmp"}
+	var some gitx.SourceFacts
+	if e := callOp(t, ep, OpGitSourceFacts, args, &some); e != nil {
+		t.Fatal(e)
+	}
+	if some.Ignored == nil || some.Ignored.Files != 1 || some.Ignored.Bytes != 5 {
+		t.Errorf("--exclude *.tmp: Ignored = %+v, want 1 file, 5 bytes", some.Ignored)
+	}
+}
+
 // TestServeTmuxSessionsOp covers the "tmux-sessions" op against a fake
 // tmux transport.
 func TestServeTmuxSessionsOp(t *testing.T) {

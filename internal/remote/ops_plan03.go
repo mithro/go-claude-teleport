@@ -28,6 +28,11 @@ type (
 		// Ignored is optional on the wire: left out it is "" (gitx.IgnoredAll),
 		// the summary of everything.
 		Ignored gitx.IgnoredScope `json:"ignored"`
+		// Excludes is optional too (protocol 7): the transfer's --exclude
+		// patterns, which the gitignored summary leaves out so that it counts
+		// what --include-ignored would really add. Left out, nothing is
+		// excluded.
+		Excludes []string `json:"excludes,omitempty"`
 	}
 	tmuxSessionsArgs struct {
 		SocketPath string `json:"socket_path"`
@@ -105,7 +110,7 @@ var plan03Ops = map[string]handler{
 		if err != nil {
 			return nil, err
 		}
-		return ep.GitSourceFacts(ctx, v.MainDir, v.IndexRel, v.Tip, v.DestTip, v.Ignored)
+		return ep.GitSourceFacts(ctx, v.MainDir, v.IndexRel, v.Tip, v.DestTip, v.Ignored, v.Excludes)
 	},
 	OpTmuxSessions: func(ctx context.Context, ep Endpoint, a json.RawMessage) (any, error) {
 		v, err := decode[tmuxSessionsArgs](a)
@@ -190,9 +195,9 @@ func (c *Client) GitFiles(ctx context.Context, p *gitx.Plan, excludes []string, 
 	return out.Files, nil
 }
 
-func (c *Client) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string, ignored gitx.IgnoredScope) (*gitx.SourceFacts, error) {
+func (c *Client) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string, ignored gitx.IgnoredScope, excludes []string) (*gitx.SourceFacts, error) {
 	var out gitx.SourceFacts
-	if err := c.call(ctx, OpGitSourceFacts, gitSourceFactsArgs{mainDir, indexRel, tip, destTip, ignored}, &out); err != nil {
+	if err := c.call(ctx, OpGitSourceFacts, gitSourceFactsArgs{mainDir, indexRel, tip, destTip, ignored, excludes}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

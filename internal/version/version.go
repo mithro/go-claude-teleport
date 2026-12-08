@@ -72,4 +72,13 @@ var Version = "dev"
 // The git-source-facts op also gained an optional argument, the scope of
 // the gitignored summary (gitx.IgnoredScope); a 5 peer ignores it, which
 // only costs it work, but it has no summary to scope in the first place.
-const Protocol = 6
+//
+// Bumped to 7 by the plan-accuracy work. The git-source-facts op gained a
+// second optional argument, the transfer's --exclude patterns: the
+// gitignored summary now leaves out what they match, so that "N file(s);
+// pass --include-ignored to send them" is what the flag would really add.
+// A protocol-6 source ignores the argument and counts the excluded files
+// too, while the driver renders its figure under the new meaning — a
+// number that looks exact and is silently too high. Left out (nil), the
+// argument means "nothing is excluded", which is the 6 behaviour.
+const Protocol = 7

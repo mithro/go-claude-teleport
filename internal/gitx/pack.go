@@ -118,8 +118,9 @@ type SourceFacts struct {
 // SourceFactsOf combines IsAncestor and StagedBlobsOf, and adds what the
 // transfer leaves behind on the source. A destTip the source does not have
 // is simply "not reachable" (a diverged branch). ignored is how much of
-// the gitignored content to summarise (IgnoredScope).
-func SourceFactsOf(mainDir, indexRel, tip, destTip string, ignored IgnoredScope) (*SourceFacts, error) {
+// the gitignored content to summarise (IgnoredScope), and excludes the
+// --exclude patterns of the transfer, which that summary leaves out.
+func SourceFactsOf(mainDir, indexRel, tip, destTip string, ignored IgnoredScope, excludes []string) (*SourceFacts, error) {
 	f := &SourceFacts{}
 	if destTip != "" && destTip != tip {
 		ok, err := IsAncestor(mainDir, destTip, tip)
@@ -141,6 +142,6 @@ func SourceFactsOf(mainDir, indexRel, tip, destTip string, ignored IgnoredScope)
 	if f.OtherWorktrees, err = OtherWorktreesOf(filepath.Join(mainDir, ".git"), session); err != nil {
 		return nil, err
 	}
-	f.Ignored = IgnoredSummaryOf(mainDir, session, ignored)
+	f.Ignored = IgnoredSummaryOf(mainDir, session, ignored, excludes)
 	return f, nil
 }

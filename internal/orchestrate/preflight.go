@@ -188,7 +188,7 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 		case o.IncludeIgnored:
 			ignored = gitx.IgnoredNone
 		}
-		facts, err := src.GitSourceFacts(ctx, gi.MainDir, indexRel, gi.Head, ds.BranchTip, ignored)
+		facts, err := src.GitSourceFacts(ctx, gi.MainDir, indexRel, gi.Head, ds.BranchTip, ignored, o.Excludes)
 		if err != nil {
 			return nil, err
 		}
