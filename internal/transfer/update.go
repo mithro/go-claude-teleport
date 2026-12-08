@@ -162,14 +162,8 @@ func (v *validator) replacePlaced(stagingDir string, e Entry) error {
 	if !updatable(e, v.gitPaths) {
 		return fmt.Errorf("install %s: status %s — refusing: only a regular working-tree file of the repository is ever replaced by a newer copy", e.Dst, StagedUpdate)
 	}
-	// Read once per Install: with many files to replace, reading the
-	// whole record for each made the step quadratic.
-	if v.installedRec == nil {
-		placed, err := loadInstalled(v.p.DataDir, v.jobID)
-		if err != nil {
-			return fmt.Errorf("install %s: %w", e.Dst, err)
-		}
-		v.installedRec = placed
+	if err := v.loadRecord(); err != nil {
+		return fmt.Errorf("install %s: %w", e.Dst, err)
 	}
 	staged := StagedPath(stagingDir, e.ID)
 	ssum, _, err := HashFile(staged)
@@ -237,6 +231,21 @@ func (v *validator) replacePlaced(stagingDir string, e Entry) error {
 	}
 	os.Remove(staged)
 	v.recordPlaced(e, nil)
+	return nil
+}
+
+// loadRecord reads this job's installed.json into v.installedRec. Once per
+// Install: with many files to replace, reading the whole record for each
+// made the step quadratic.
+func (v *validator) loadRecord() error {
+	if v.installedRec != nil {
+		return nil
+	}
+	placed, err := loadInstalled(v.p.DataDir, v.jobID)
+	if err != nil {
+		return err
+	}
+	v.installedRec = placed
 	return nil
 }
 

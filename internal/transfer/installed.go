@@ -235,7 +235,9 @@ func amendInstalled(dataDir, jobID string, change func(all map[string]installedR
 // CloseInstalled marks every record of the job closed: the job is over
 // (finished or abandoned), so nothing it placed may be replaced any more —
 // see installedRecord.Open. The records themselves stay: they are still
-// what `abandon --delete-destination-files` may remove.
+// what `abandon --delete-destination-files` may remove. What an interrupted
+// replacement left next to a file goes now (leftovers.go): the job will not
+// come back for it.
 func CloseInstalled(dataDir, jobID string) error {
 	path, err := installedPath(dataDir, jobID)
 	if err != nil {
@@ -245,6 +247,7 @@ func CloseInstalled(dataDir, jobID string) error {
 		return nil // no job directory: nothing recorded, nothing to close
 	}
 	return amendInstalled(dataDir, jobID, func(all map[string]installedRecord) bool {
+		clearLeftovers(all)
 		for dst, r := range all {
 			r.Open = false
 			all[dst] = r

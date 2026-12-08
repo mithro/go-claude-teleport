@@ -305,6 +305,12 @@ func install(ctx context.Context, m *Manifest, st map[int]Status, stagingDir str
 	if err := v.commitClaims(); err != nil {
 		return err
 	}
+	// What a killed earlier attempt left next to a file it was replacing
+	// is cleared before anything else is placed (leftovers.go).
+	if err := v.loadRecord(); err != nil {
+		return err
+	}
+	clearLeftovers(v.installedRec)
 	// Second half of the same destination-side re-check (B1): the plain
 	// file-install path handles exactly one Deferred category, the pane
 	// capture. A Deferred CatRepo/CatWorktree entry belongs to git-attach
@@ -551,7 +557,9 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	var removed []string
+	// Copies an interrupted replacement left next to its file are this
+	// job's too, and go first: the file they belong to is judged after.
+	removed := clearLeftovers(installed)
 	var errs []error
 	for _, e := range m.Entries {
 		dst := filepath.Clean(e.Dst)

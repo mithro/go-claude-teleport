@@ -165,6 +165,27 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 	if memMerged > 0 {
 		fmt.Fprintf(w, "  %d memory index (MEMORY.md) differs here and is merged; existing entries are kept, the source's are added\n", memMerged)
 	}
+	p.renderReplacementLeftovers(w)
+}
+
+// renderReplacementLeftovers warns about files in the tree that carry one
+// of the names a `continue` uses next to a file it is replacing
+// (transfer.IsReplacementLeftover). A helper killed in the middle of a
+// replacement leaves such a copy behind; the job that made it clears it
+// away, but only while its own record of it exists. One that is still in a
+// tree being teleported onward would travel as an ordinary file, so the
+// plan says so instead of sending it without a word.
+func (p *Plan) renderReplacementLeftovers(w io.Writer) {
+	var left []string
+	for _, f := range p.Files {
+		if transfer.IsReplacementLeftover(f.Rel) {
+			left = append(left, f.Path())
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "  warning: %d file(s) look like copies an interrupted `continue` of an earlier teleport left next to a file it was replacing (%s); they are sent like any other file — look at them, and delete them on the source first if they are not wanted\n", len(left), someOf(left, 3))
 }
 
 // renderFreezeCaveat warns about the one case where the source freeze can
