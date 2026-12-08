@@ -91,6 +91,11 @@ func saveInstalled(dataDir, jobID string, recs []installedRecord) error {
 		r.Dst = filepath.Clean(r.Dst)
 		all[r.Dst] = r
 	}
+	return writeInstalled(path, all)
+}
+
+// writeInstalled replaces installed.json with all (temp + rename, 0600).
+func writeInstalled(path string, all map[string]installedRecord) error {
 	f := installedFile{Version: 1}
 	for _, r := range all {
 		f.Entries = append(f.Entries, r)
@@ -112,6 +117,26 @@ func saveInstalled(dataDir, jobID string, recs []installedRecord) error {
 		return fmt.Errorf("record installed: %w", err)
 	}
 	return nil
+}
+
+// dropInstalled removes the records at paths (cleaned Dst) from
+// jobs/<id>/installed.json. A record that is not there is not an error.
+func dropInstalled(dataDir, jobID string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	path, err := installedPath(dataDir, jobID)
+	if err != nil {
+		return err
+	}
+	all, err := loadInstalled(dataDir, jobID)
+	if err != nil {
+		return err
+	}
+	for _, d := range paths {
+		delete(all, filepath.Clean(d))
+	}
+	return writeInstalled(path, all)
 }
 
 // recordOf describes what placing e writes.

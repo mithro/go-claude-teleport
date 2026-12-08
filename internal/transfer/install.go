@@ -548,17 +548,28 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool, moved *M
 	}
 	var removed []string
 	var errs []error
+	// spent collects the records that licensed a removal. Each is dropped
+	// from installed.json afterwards: a record says "this job wrote that
+	// file", and once the file is gone it must not go on to license the
+	// removal of whatever turns up later with the same bytes — at that
+	// path, or, through a claimed move, at another.
+	var spent []string
 	for _, e := range m.Entries {
 		dst := filepath.Clean(e.Dst)
 		rec, ours := installed[dst]
+		recAt := dst
 		if !ours {
 			// Not placed here by this job — unless here is where the
 			// session's files were moved to, and the job placed this very
-			// entry at the corresponding path before the move. The record
-			// found that way is held to exactly the same test below: the
-			// content at dst must still be what the job wrote.
-			if from, ok := moved.installedAt(e, dst); ok {
-				rec, ours = installed[from]
+			// entry at the corresponding path before the move
+			// (Moved.installedAt, which decides whether that can be
+			// believed). The record found that way is held to exactly the
+			// same test below: the content at dst must still be what the
+			// job wrote.
+			if from, ok := moved.installedAt(e, dst, session.ID(m.SessionID)); ok {
+				if r, found := installed[from]; found && r.Category == session.CatSession {
+					rec, ours, recAt = r, true, from
+				}
 			}
 		}
 		if !ours {
@@ -587,6 +598,7 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool, moved *M
 				continue
 			}
 			removed = append(removed, e.Dst)
+			spent = append(spent, recAt)
 		default:
 			if rec.Kind != kindFile || rec.SHA256 == "" {
 				continue
@@ -607,7 +619,12 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool, moved *M
 				continue
 			}
 			removed = append(removed, e.Dst)
+			spent = append(spent, recAt)
 		}
+	}
+
+	if err := dropInstalled(p.DataDir, m.JobID, spent); err != nil {
+		errs = append(errs, err)
 	}
 
 	for _, dir := range createdDirsDeepestFirst(m, installed, protected) {
@@ -655,14 +672,26 @@ func UninstallIDs(m *Manifest, p session.Paths, ids []int) ([]string, error) {
 // are now, while jobs/<id>/installed.json, the only licence to delete
 // anything, still names where they were written.
 //
-// It widens what an uninstall may remove by exactly this much: a
-// CatSession entry under To that has no installed record of its own is
-// matched against the record at the same relative path under From. Nothing
-// else changes — the record must exist (this job wrote that file), must be
-// of the same kind, and the content now at the entry's path must still be
-// what was written (the recorded SHA-256, or symlink target). To must be
-// the config dir the uninstall runs in. Directories are never matched this
-// way: the ones at the new location were made by whoever moved the files.
+// It is a CLAIM, made by the driver, and the destination does not take it
+// on trust: nothing here may let one installed record license the removal
+// of some other file. A session entry under To with no record of its own
+// is matched against the record at the same relative path under From only
+// when all of this holds:
+//
+//   - To is the config dir the uninstall runs in;
+//   - the path belongs to the manifest's session (ffAllowed: the
+//     transcript and the <id>/ sidecars — exactly what a move between
+//     profiles takes, and nothing a profile shares between sessions);
+//   - nothing exists at the path under From any more. A file that is
+//     still where the job wrote it was not moved, and whatever sits at
+//     the same place under To is then somebody else's;
+//   - the record under From exists, is a session record, is of the same
+//     kind, and the content now at the entry's path is still what was
+//     written (the recorded SHA-256, or symlink target).
+//
+// A record is dropped once it has licensed a removal. Directories are
+// never matched this way: the ones at the new location were made by
+// whoever moved the files.
 type Moved struct {
 	From string `json:"from"`
 	To   string `json:"to"`
@@ -687,17 +716,24 @@ func (mv *Moved) check(p session.Paths) error {
 	return nil
 }
 
-// installedAt is where e was installed before the move, when e is a
-// session entry now under To.
-func (mv *Moved) installedAt(e Entry, dst string) (string, bool) {
+// installedAt is where e was installed before the move, when e can be a
+// moved file of session id at all: a session entry under To, on a path
+// that carries the session id, with nothing left at the same path under
+// From. Any doubt (an Lstat that fails for another reason than "not
+// there") is a no.
+func (mv *Moved) installedAt(e Entry, dst string, id session.ID) (string, bool) {
 	if mv == nil || e.Category != session.CatSession || !underDir(dst, mv.To) || dst == mv.To {
 		return "", false
 	}
 	rel, err := filepath.Rel(mv.To, dst)
-	if err != nil {
+	if err != nil || !ffAllowed(rel, id) {
 		return "", false
 	}
-	return filepath.Join(mv.From, rel), true
+	from := filepath.Join(mv.From, rel)
+	if _, err := os.Lstat(from); !errors.Is(err, os.ErrNotExist) {
+		return "", false
+	}
+	return from, true
 }
 
 // UninstallIDsMoved is UninstallIDs for a job whose session files were
