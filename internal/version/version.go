@@ -45,4 +45,16 @@ var Version = "dev"
 // was discoverable, or opening a second session of that name on the wrong
 // server. Both are wrong answers rather than errors, which is exactly the
 // kind of mismatch the protocol version exists to prevent.
-const Protocol = 4
+//
+// Bumped to 5 by the "what is left behind" work (issue #22):
+// gitx.SourceFacts gained OtherWorktrees and Ignored — the linked worktrees
+// that do not travel (with their uncommitted-change counts) and a summary
+// of the gitignored files that do not travel — and gitx.Plan carries both.
+// A protocol-4 source never sends them, so the plan would render no
+// warning at all: indistinguishable from "this repository has no other
+// worktrees and nothing ignored", which is the silently wrong answer the
+// warning exists to replace. The same release changed what a fresh-main
+// file listing contains (tracked files under an ignored directory now
+// travel), and that listing is made on the source host: a 4 peer would
+// still leave those files behind while the driver believes they are sent.
+const Protocol = 5

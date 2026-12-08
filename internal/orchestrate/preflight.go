@@ -156,6 +156,9 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 			return nil, err
 		}
 		gp.SetStagedBlobs(facts.StagedBlobs)
+		// What stays behind on the source (issue #22): carried in the plan
+		// so Render — and a stored job's plan — can say it.
+		gp.OtherWorktrees, gp.Ignored = facts.OtherWorktrees, facts.Ignored
 		p.Git = gp
 	}
 	gitFiles, err := src.GitFiles(ctx, p.Git, o.Excludes, o.IncludeIgnored)

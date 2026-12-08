@@ -108,10 +108,16 @@ func StagedBlobsOf(repoDir, indexPath, tip string) ([]string, error) {
 type SourceFacts struct {
 	DestTipReachable bool     `json:"DestTipReachable"` // destTip is an ancestor of tip ("" destTip -> false)
 	StagedBlobs      []string `json:"StagedBlobs"`      // StagedBlobsOf(mainDir, mainDir/indexRel, tip)
+
+	// What stays on the source (issue #22; see leftbehind.go). Preflight
+	// copies both into the Plan, which is what gets rendered and stored.
+	OtherWorktrees []OtherWorktree `json:"OtherWorktrees"` // linked worktrees other than the session's
+	Ignored        *IgnoredSummary `json:"Ignored"`        // gitignored, untracked content; nil only from a peer that predates it
 }
 
-// SourceFactsOf combines IsAncestor and StagedBlobsOf. A destTip the
-// source does not have is simply "not reachable" (a diverged branch).
+// SourceFactsOf combines IsAncestor and StagedBlobsOf, and adds what the
+// transfer leaves behind on the source. A destTip the source does not have
+// is simply "not reachable" (a diverged branch).
 func SourceFactsOf(mainDir, indexRel, tip, destTip string) (*SourceFacts, error) {
 	f := &SourceFacts{}
 	if destTip != "" && destTip != tip {
@@ -130,5 +136,10 @@ func SourceFactsOf(mainDir, indexRel, tip, destTip string) (*SourceFacts, error)
 		return nil, err
 	}
 	f.StagedBlobs = blobs
+	session := sessionWorktreeOf(indexRel)
+	if f.OtherWorktrees, err = OtherWorktreesOf(filepath.Join(mainDir, ".git"), session); err != nil {
+		return nil, err
+	}
+	f.Ignored = IgnoredSummaryOf(mainDir, session)
 	return f, nil
 }
