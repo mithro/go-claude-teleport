@@ -27,7 +27,7 @@ const testProfileTool = "TEST_CLAUDE_PROFILE"
 // What finds the real tool (remote.ProfileSource) is tested in
 // internal/remote.
 func init() {
-	profileSourceFn = func(home string, env []string) *session.ProfileSource {
+	profileSourceFn = func(_ context.Context, home string, env []string) *session.ProfileSource {
 		tool := envValue(env, testProfileTool)
 		if tool == "" {
 			return nil
@@ -276,5 +276,70 @@ func TestTheRemoteHelperReportsItsClaudeProfile(t *testing.T) {
 	}
 	if !strings.Contains(errOut, ": warning: ") || !strings.Contains(errOut, "remote ") {
 		t.Errorf("the driver must relay the helper's warning as \"remote HOST: warning: …\":\n%s", errOut)
+	}
+}
+
+// ignore_profiles ["default"], and a session running in ~/.claude (a plain
+// claude, Claude Desktop). Asked from inside that session — the id comes
+// from its own environment — the session is found: the process is in its
+// own config dir by definition. Asked by id from elsewhere it is not
+// searched, and the error says so and how to name it, instead of pointing
+// at a directory that was never going to have it.
+func TestASessionInAHiddenDefaultIsFoundFromInsideAndExplainedFromOutside(t *testing.T) {
+	home := t.TempDir()
+	def := filepath.Join(home, ".claude")
+	os.MkdirAll(def, 0o700)
+	work := profileDir(t, home, "work")
+	writeProfileTranscript(t, def, "/w/a", profA, "2026-01-01T00:00:00Z")
+	tool, _ := profileToolListing(t, "work", work) // ~/.claude exists and is not listed
+	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux"), tool}
+
+	inside := append(env[:len(env):len(env)], "CLAUDE_CODE_SESSION_ID="+profA)
+	code, out, stderr := run(t, inside, "inspect")
+	if code != ExitOK || !strings.Contains(out, filepath.Join(def, "projects")) {
+		t.Errorf("inspect from inside the session: exit %d\n%s%s", code, out, stderr)
+	}
+
+	code, _, stderr = run(t, env, "inspect", "aaaaaaaa")
+	if code != ExitRefused {
+		t.Fatalf("inspect by id from outside: exit %d %s", code, stderr)
+	}
+	for _, w := range []string{def + " was not searched", "claude-profile hides it", "--config-dir " + def} {
+		if !strings.Contains(stderr, w) {
+			t.Errorf("the error lacks %q: %s", w, stderr)
+		}
+	}
+	code, out, stderr = run(t, env, "inspect", "--config-dir", def, "aaaaaaaa")
+	if code != ExitOK || !strings.Contains(out, filepath.Join(def, "projects")) {
+		t.Errorf("inspect --config-dir on the hidden default: exit %d\n%s%s", code, out, stderr)
+	}
+	// list does not show it unasked, and does when asked.
+	if code, out, _ = run(t, env, "list"); code != ExitOK || strings.Contains(out, "aaaaaaaa") {
+		t.Errorf("list shows a hidden default's session: exit %d\n%s", code, out)
+	}
+	if code, out, _ = run(t, env, "list", "--config-dir", def); code != ExitOK || !strings.Contains(out, "aaaaaaaa") {
+		t.Errorf("list --config-dir on the hidden default: exit %d\n%s", code, out)
+	}
+}
+
+// --source-config-dir names the source's config dir when the source is the
+// other machine; with --to that is --config-dir's job.
+func TestSourceConfigDirFlag(t *testing.T) {
+	f := teleportFlags{To: "host", State: "auto", SourceConfigDir: "/home/bob/.claude"}
+	if err := f.validate(nil, false); err == nil || !strings.Contains(err.Error(), "--config-dir") {
+		t.Errorf("--to with --source-config-dir must be a usage error pointing at --config-dir: %v", err)
+	}
+	f = teleportFlags{From: "host", State: "auto", SourceConfigDir: "relative/dir"}
+	if err := f.validate(nil, false); err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Errorf("a relative --source-config-dir must be a usage error: %v", err)
+	}
+	f = teleportFlags{From: "host", State: "auto", SourceConfigDir: "/home/bob/.claude/"}
+	if err := f.validate(nil, false); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{env: map[string]string{"HOME": "/home/alice"}}
+	o, err := a.teleportOptions(f, []string{profA})
+	if err != nil || o.Direction != "from" || o.SourceConfigDir != "/home/bob/.claude" || o.DestConfigDir != "" {
+		t.Errorf("options = %+v, %v", o, err)
 	}
 }
