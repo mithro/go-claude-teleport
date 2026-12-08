@@ -135,8 +135,8 @@ func TestRenderCaveatsIncludeIgnoredGated(t *testing.T) {
 	}
 }
 
-// leftBehindPlan is a repo plan carrying the issue #22 facts: three other
-// linked worktrees (clean, dirty, detached and unreadable between them)
+// leftBehindPlan is a repo plan carrying the issue #22 facts: other linked
+// worktrees (clean, dirty, detached, unreadable and unborn between them)
 // and an ignored-content summary whose Top is shorter than its Paths.
 func leftBehindPlan(mode gitx.Mode) *Plan {
 	p := basePlan()
@@ -146,7 +146,9 @@ func leftBehindPlan(mode gitx.Mode) *Plan {
 			{Path: "/home/alice/x/.worktrees/a", Branch: "feature/a", Head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 			{Path: "/home/alice/x/.worktrees/b", Branch: "feature/b", Head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Uncommitted: 2},
 			{Path: "/home/alice/x/.worktrees/c", Head: "cccccccccccccccccccccccccccccccccccccccc"},
-			{Path: "/home/alice/x/.worktrees/d", StatusError: "HEAD: reference not found"},
+			{Path: "/home/alice/x/.worktrees/d", StatusError: "timed out after 10s"},
+			{Path: "/home/alice/x/.worktrees/e", Branch: "fresh-start", Unborn: true, Uncommitted: 3},
+			{Path: "/home/alice/x/.worktrees/f", Head: "ffffffffffffffffffffffffffffffffffffffff", Uncommitted: 1},
 		},
 		Ignored: &gitx.IgnoredSummary{
 			Files: 1234, Bytes: 17*1024*1024 + 512*1024, Paths: 5,
@@ -173,11 +175,16 @@ func renderOf(p *Plan) string {
 func TestRenderOtherWorktreesLeftBehind(t *testing.T) {
 	out := renderOf(leftBehindPlan(gitx.ModeFreshMain))
 	for _, want := range []string{
-		"  4 other linked worktree(s) are NOT transferred (their branches are):\n",
+		"  6 other linked worktree(s) are NOT transferred (their branches are):\n",
 		"    /home/alice/x/.worktrees/a [feature/a]\n",
-		"    /home/alice/x/.worktrees/b [feature/b] — 2 uncommitted change(s) exist ONLY on the source\n",
-		"    /home/alice/x/.worktrees/c [detached at ccccccc]\n",
-		"    /home/alice/x/.worktrees/d [unknown branch] — its status could not be read (HEAD: reference not found); any uncommitted change there exists ONLY on the source\n",
+		"    /home/alice/x/.worktrees/b [feature/b] — 2 uncommitted path(s) exist ONLY on the source\n",
+		// A detached worktree has no branch for "their branches are" to
+		// cover, so its entry says what becomes of its commits.
+		"    /home/alice/x/.worktrees/c [detached at ccccccc] — no branch: commits reachable only from this HEAD arrive unreferenced\n",
+		"    /home/alice/x/.worktrees/d [unknown branch] — its status could not be read (timed out after 10s); any uncommitted change there exists ONLY on the source\n",
+		// An unborn branch is a state, not a read failure.
+		"    /home/alice/x/.worktrees/e [fresh-start] (no commits yet) — 3 uncommitted path(s) exist ONLY on the source\n",
+		"    /home/alice/x/.worktrees/f [detached at fffffff] — no branch: commits reachable only from this HEAD arrive unreferenced; 1 uncommitted path(s) exist ONLY on the source\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("render lacks %q:\n%s", want, out)
@@ -190,8 +197,13 @@ func TestRenderOtherWorktreesLeftBehind(t *testing.T) {
 	// Existing-main sends one packfile for the session's tip, so the other
 	// worktrees' branches do NOT travel there and the line must not say so.
 	out = renderOf(leftBehindPlan(gitx.ModeExistingMain))
-	if !strings.Contains(out, "4 other linked worktree(s) are NOT transferred (nor are their branches: only the session's own commits travel):") || strings.Contains(out, "their branches are)") {
+	if !strings.Contains(out, "6 other linked worktree(s) are NOT transferred (nor are their branches: only the session's own commits travel):") || strings.Contains(out, "their branches are)") {
 		t.Errorf("existing-main worktree line:\n%s", out)
+	}
+	// ... and a detached worktree's commits do not arrive at all there, so
+	// the "arrive unreferenced" note would be false.
+	if strings.Contains(out, "arrive unreferenced") || !strings.Contains(out, "    /home/alice/x/.worktrees/c [detached at ccccccc]\n") {
+		t.Errorf("existing-main detached worktree entry:\n%s", out)
 	}
 }
 
@@ -241,6 +253,40 @@ func TestRenderIgnoredSummaryProblems(t *testing.T) {
 	}
 }
 
+// TestRenderIgnoredSummaryTruncated: a summary that ran out of budget is a
+// lower bound and must read as one — "at least", and that there are more —
+// including when the budget ran out before anything was counted, which
+// must not pass for "nothing is ignored".
+func TestRenderIgnoredSummaryTruncated(t *testing.T) {
+	p := leftBehindPlan(gitx.ModeFreshMain)
+	p.Git.Ignored = &gitx.IgnoredSummary{Files: 49, Bytes: 490, Paths: 1, Truncated: true, Top: []gitx.IgnoredPath{{Path: "cache/", Files: 49, Bytes: 490}}}
+	if out := renderOf(p); !strings.Contains(out, "  gitignored files are NOT transferred: at least 49 file(s), 490 B (cache/ 490 B) — counting stopped at the plan's work budget, there are more; pass --include-ignored to send them\n") {
+		t.Errorf("truncated summary:\n%s", out)
+	}
+	p.Git.Ignored = &gitx.IgnoredSummary{Truncated: true}
+	if out := renderOf(p); !strings.Contains(out, "  gitignored files are NOT transferred (too many files to look through within the plan's work budget, so they were not counted); pass --include-ignored to send them\n") {
+		t.Errorf("truncated before anything was counted:\n%s", out)
+	}
+}
+
+// TestRenderIgnoredExistingMainLinkedNamesItsScope: the summary always
+// covers the main checkout, which an existing-main transfer of a linked
+// worktree does not touch; the line says what the figure covers instead of
+// implying it is all part of this transfer.
+func TestRenderIgnoredExistingMainLinkedNamesItsScope(t *testing.T) {
+	p := leftBehindPlan(gitx.ModeExistingMain)
+	p.Git.Linked = true
+	out := renderOf(p)
+	if !strings.Contains(out, "  gitignored files on the source (the main checkout and the session's worktree together) are NOT transferred: 1234 file(s), 17.5 MB") {
+		t.Errorf("existing-main linked:\n%s", out)
+	}
+	p = leftBehindPlan(gitx.ModeFreshMain)
+	p.Git.Linked = true
+	if out := renderOf(p); !strings.Contains(out, "  gitignored files are NOT transferred: 1234 file(s)") {
+		t.Errorf("fresh-main linked (everything counted does travel with the flag):\n%s", out)
+	}
+}
+
 // TestRenderNothingLeftBehind: a repository with no other worktree and
 // nothing ignored prints neither line — and neither does a plan stored
 // before these facts existed (nil Ignored), nor a not-a-repository plan,
@@ -266,7 +312,7 @@ func TestRenderNothingLeftBehind(t *testing.T) {
 }
 
 func TestHumanSize(t *testing.T) {
-	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KB", 1536: "1.5 KB", 106 * 1024 * 1024: "106.0 MB", 5 * 1024 * 1024 * 1024: "5.0 GB", 4096 * 1024 * 1024 * 1024: "4096.0 GB"} {
+	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KB", 1536: "1.5 KB", 106 * 1024 * 1024: "106.0 MB", 5 * 1024 * 1024 * 1024: "5.0 GB", 4096 * 1024 * 1024 * 1024: "4.0 TB", 3000 * 1024 * 1024 * 1024 * 1024: "3000.0 TB"} {
 		if got := humanSize(n); got != want {
 			t.Errorf("humanSize(%d) = %q, want %q", n, got, want)
 		}

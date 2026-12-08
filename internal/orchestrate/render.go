@@ -212,24 +212,38 @@ func (p *Plan) renderGitLeftBehind(w io.Writer) {
 		fmt.Fprintf(w, "  %d other linked worktree(s) are NOT transferred (%s):\n", n, branches)
 		for _, ow := range g.OtherWorktrees {
 			at := "[" + ow.Branch + "]"
+			var notes []string
 			switch {
+			case ow.Unborn:
+				at += " (no commits yet)"
 			case ow.Branch != "":
 			case ow.Head != "":
 				at = "[detached at " + short(ow.Head) + "]"
+				// The header's "their branches are" does not cover this
+				// one: it has no branch. Fresh-main copies the object
+				// store, so its commits do arrive — but nothing on the
+				// destination names them.
+				if g.Mode == gitx.ModeFreshMain {
+					notes = append(notes, "no branch: commits reachable only from this HEAD arrive unreferenced")
+				}
 			default:
 				at = "[unknown branch]"
 			}
 			// Uncommitted changes in a worktree that stays behind are the
 			// one thing git cannot recover from the destination, so they
-			// are spelled out per worktree rather than summed.
+			// are spelled out per worktree rather than summed. The count
+			// is of paths (files), which is not git status's line count:
+			// that shows an untracked directory as one line.
 			switch {
 			case ow.StatusError != "":
-				fmt.Fprintf(w, "    %s %s — its status could not be read (%s); any uncommitted change there exists ONLY on the source\n", ow.Path, at, ow.StatusError)
+				notes = append(notes, fmt.Sprintf("its status could not be read (%s); any uncommitted change there exists ONLY on the source", ow.StatusError))
 			case ow.Uncommitted > 0:
-				fmt.Fprintf(w, "    %s %s — %d uncommitted change(s) exist ONLY on the source\n", ow.Path, at, ow.Uncommitted)
-			default:
-				fmt.Fprintf(w, "    %s %s\n", ow.Path, at)
+				notes = append(notes, fmt.Sprintf("%d uncommitted path(s) exist ONLY on the source", ow.Uncommitted))
 			}
+			if len(notes) > 0 {
+				at += " — " + strings.Join(notes, "; ")
+			}
+			fmt.Fprintf(w, "    %s %s\n", ow.Path, at)
 		}
 	}
 	ig := g.Ignored
@@ -240,18 +254,30 @@ func (p *Plan) renderGitLeftBehind(w io.Writer) {
 	// files when asked (so with the flag there is nothing left behind to
 	// report), existing-main never does — the same thing the
 	// "--include-ignored is inert" caveat says when the flag is passed.
-	remedy := "pass --include-ignored to send them"
+	subject, remedy := "gitignored files", "pass --include-ignored to send them"
 	switch {
 	case g.Mode == gitx.ModeExistingMain:
 		remedy = "--include-ignored is inert in existing-main mode"
+		// The summary is made on the source before the mode is known, so
+		// it always covers the main checkout too. When only a linked
+		// worktree is being attached, the main checkout is not part of
+		// this transfer at all, and the line must not read as if it were.
+		if g.Linked {
+			subject = "gitignored files on the source (the main checkout and the session's worktree together)"
+		}
 	case p.Options.IncludeIgnored:
 		return
 	}
 	if ig.Error != "" {
-		fmt.Fprintf(w, "  gitignored files are NOT transferred (they could not be summarised: %s); %s\n", ig.Error, remedy)
+		fmt.Fprintf(w, "  %s are NOT transferred (they could not be summarised: %s); %s\n", subject, ig.Error, remedy)
 		return
 	}
 	if ig.Files == 0 && ig.Unreadable == 0 {
+		// Nothing counted: either there is nothing, or the budget ran out
+		// before the first ignored file — which must not pass for nothing.
+		if ig.Truncated {
+			fmt.Fprintf(w, "  %s are NOT transferred (too many files to look through within the plan's work budget, so they were not counted); %s\n", subject, remedy)
+		}
 		return
 	}
 	var top []string
@@ -269,7 +295,13 @@ func (p *Plan) renderGitLeftBehind(w io.Writer) {
 	if ig.Unreadable > 0 {
 		unreadable = fmt.Sprintf(", plus %d unreadable path(s) that are not counted", ig.Unreadable)
 	}
-	fmt.Fprintf(w, "  gitignored files are NOT transferred: %d file(s), %s%s%s; %s\n", ig.Files, humanSize(ig.Bytes), detail, unreadable, remedy)
+	// A truncated summary is a lower bound and has to read as one: an
+	// exact-looking figure that is silently short is worse than no figure.
+	atLeast, more := "", ""
+	if ig.Truncated {
+		atLeast, more = "at least ", " — counting stopped at the plan's work budget, there are more"
+	}
+	fmt.Fprintf(w, "  %s are NOT transferred: %s%d file(s), %s%s%s%s; %s\n", subject, atLeast, ig.Files, humanSize(ig.Bytes), detail, unreadable, more, remedy)
 }
 
 // humanSize renders a byte count the way du -h and ls -h do: binary
@@ -280,13 +312,13 @@ func humanSize(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 	v := float64(n)
-	for _, unit := range []string{"KB", "MB", "GB"} {
+	for _, unit := range []string{"KB", "MB", "GB", "TB"} {
 		v /= 1024
-		if v < 1024 || unit == "GB" {
+		if v < 1024 || unit == "TB" {
 			return fmt.Sprintf("%.1f %s", v, unit)
 		}
 	}
-	return "" // unreachable: the loop returns at GB
+	return "" // unreachable: the loop returns at TB
 }
 
 func (p *Plan) renderGitDirty(w io.Writer) int {

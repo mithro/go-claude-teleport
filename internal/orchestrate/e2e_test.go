@@ -92,20 +92,28 @@ func TestE2ERunningWorktreeFreshMain(t *testing.T) {
 	// ignore rule also covers (it must arrive), an ignored untracked file
 	// and a second linked worktree with an uncommitted change (neither
 	// travels, and the plan must say so).
-	os.MkdirAll(filepath.Join(main, "tmp"), 0o755)
-	os.WriteFile(filepath.Join(main, "tmp", "keep.txt"), []byte("tracked\n"), 0o644)
+	mustWrite := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(filepath.Join(main, "tmp", "keep.txt"), "tracked\n")
 	gitc(t, main, "add", ".")
 	gitc(t, main, "commit", "-q", "-m", "tracked file under tmp/")
-	os.WriteFile(filepath.Join(main, ".gitignore"), []byte("tmp/\n.worktrees/\n*.log\n"), 0o644)
+	mustWrite(filepath.Join(main, ".gitignore"), "tmp/\n.worktrees/\n*.log\n")
 	gitc(t, main, "add", ".")
 	gitc(t, main, "commit", "-q", "-m", "ignore rules")
 	w := filepath.Join(main, ".worktrees", "feat")
 	gitc(t, main, "worktree", "add", "-q", "-b", "feat", w)
 	other := filepath.Join(main, ".worktrees", "other")
 	gitc(t, main, "worktree", "add", "-q", "-b", "other", other)
-	os.WriteFile(filepath.Join(other, "unsaved.go"), []byte("package unsaved\n"), 0o644)
-	os.WriteFile(filepath.Join(main, "debug.log"), []byte("ignored\n"), 0o644)
-	os.WriteFile(filepath.Join(w, "wip.go"), []byte("package wip\n"), 0o644)
+	mustWrite(filepath.Join(other, "unsaved.go"), "package unsaved\n")
+	mustWrite(filepath.Join(main, "debug.log"), "ignored\n")
+	mustWrite(filepath.Join(w, "wip.go"), "package wip\n")
 	seedSession(t, src, w)
 	startClaudeInPane(t, src, "work", w)
 
@@ -147,7 +155,7 @@ func TestE2ERunningWorktreeFreshMain(t *testing.T) {
 		t.Errorf("plan Ignored = %+v", ig)
 	}
 	rendered := renderOf(p)
-	for _, want := range []string{"1 other linked worktree(s) are NOT transferred", other + " [other] — 1 uncommitted change(s) exist ONLY on the source", "gitignored files are NOT transferred: 1 file(s), 8 B (debug.log 8 B); pass --include-ignored to send them"} {
+	for _, want := range []string{"1 other linked worktree(s) are NOT transferred", other + " [other] — 1 uncommitted path(s) exist ONLY on the source", "gitignored files are NOT transferred: 1 file(s), 8 B (debug.log 8 B); pass --include-ignored to send them"} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("plan lacks %q:\n%s", want, rendered)
 		}
