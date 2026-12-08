@@ -88,9 +88,32 @@ func TestE2ERunningWorktreeFreshMain(t *testing.T) {
 	dst := newHost(t, "big-storage.example", "bob", newFakeTmux())
 	main := filepath.Join(src.paths.Home, "github", "x")
 	makeRepo(t, main)
+	// Issue #22's repository: a file committed under a directory that an
+	// ignore rule also covers (it must arrive), an ignored untracked file
+	// and a second linked worktree with an uncommitted change (neither
+	// travels, and the plan must say so).
+	mustWrite := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(filepath.Join(main, "tmp", "keep.txt"), "tracked\n")
+	gitc(t, main, "add", ".")
+	gitc(t, main, "commit", "-q", "-m", "tracked file under tmp/")
+	mustWrite(filepath.Join(main, ".gitignore"), "tmp/\n.worktrees/\n*.log\n")
+	gitc(t, main, "add", ".")
+	gitc(t, main, "commit", "-q", "-m", "ignore rules")
 	w := filepath.Join(main, ".worktrees", "feat")
 	gitc(t, main, "worktree", "add", "-q", "-b", "feat", w)
-	os.WriteFile(filepath.Join(w, "wip.go"), []byte("package wip\n"), 0o644)
+	other := filepath.Join(main, ".worktrees", "other")
+	gitc(t, main, "worktree", "add", "-q", "-b", "other", other)
+	mustWrite(filepath.Join(other, "unsaved.go"), "package unsaved\n")
+	mustWrite(filepath.Join(main, "debug.log"), "ignored\n")
+	mustWrite(filepath.Join(w, "wip.go"), "package wip\n")
 	seedSession(t, src, w)
 	startClaudeInPane(t, src, "work", w)
 
@@ -107,6 +130,35 @@ func TestE2ERunningWorktreeFreshMain(t *testing.T) {
 	}
 	if diff := cmp.Diff(strings.TrimSpace(gitc(t, w, "status", "--porcelain")), strings.TrimSpace(gitc(t, dstW, "status", "--porcelain"))); diff != "" {
 		t.Errorf("git status differs (-src +dst):\n%s", diff)
+	}
+	// Issue #22: no tracked file is missing on the destination — the main
+	// checkout is as clean as the source's (a file left behind would show
+	// as " D tmp/keep.txt") — and what was left behind is in the plan.
+	dstMain := filepath.Join(dst.paths.Home, "github", "x")
+	if diff := cmp.Diff(strings.TrimSpace(gitc(t, main, "status", "--porcelain")), strings.TrimSpace(gitc(t, dstMain, "status", "--porcelain"))); diff != "" {
+		t.Errorf("main checkout git status differs (-src +dst):\n%s", diff)
+	}
+	for _, dir := range []string{dstMain, dstW} {
+		if _, err := os.Stat(filepath.Join(dir, "tmp", "keep.txt")); err != nil {
+			t.Errorf("tracked file under an ignored directory did not arrive: %v", err)
+		}
+	}
+	for _, gone := range []string{filepath.Join(dstMain, "debug.log"), filepath.Join(dstMain, ".worktrees", "other")} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s must not be transferred (err=%v)", gone, err)
+		}
+	}
+	if ow := p.Git.OtherWorktrees; len(ow) != 1 || ow[0].Path != other || ow[0].Branch != "other" || ow[0].Uncommitted != 1 || ow[0].StatusError != "" {
+		t.Errorf("plan OtherWorktrees = %+v", ow)
+	}
+	if ig := p.Git.Ignored; ig == nil || ig.Error != "" || ig.Files != 1 || ig.Bytes != 8 {
+		t.Errorf("plan Ignored = %+v", ig)
+	}
+	rendered := renderOf(p)
+	for _, want := range []string{"1 other linked worktree(s) are NOT transferred", other + " [other] — 1 uncommitted path(s) exist ONLY on the source", "gitignored files are NOT transferred: 1 file(s), 8 B (debug.log 8 B); pass --include-ignored to send them"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("plan lacks %q:\n%s", want, rendered)
+		}
 	}
 	reg := waitRegistry(t, dst, "idle")
 	if !strings.HasPrefix(reg.Tmux, "work:") || reg.Cwd != dstW {

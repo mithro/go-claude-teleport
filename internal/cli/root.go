@@ -143,7 +143,7 @@ func (a *app) rootCmd() *cobra.Command {
 	f.BoolVar(&tf.NoTmux, "no-tmux", false, "do not use tmux on the destination")
 	f.BoolVar(&tf.NoBootstrap, "no-bootstrap", false, "require claude-teleport pre-installed on the remote (do not auto-install it)")
 	f.StringArrayVar(&tf.Excludes, "exclude", nil, "exclude glob, repeatable")
-	f.BoolVar(&tf.IncludeIgnored, "include-ignored", false, "also transfer gitignored files")
+	f.BoolVar(&tf.IncludeIgnored, "include-ignored", false, "also transfer gitignored files that git does not track (tracked files always travel)")
 	f.BoolVar(&tf.DryRun, "dry-run", false, "preflight only")
 	f.DurationVar(&tf.ExitTimeout, "exit-timeout", 30*time.Second, "source exit wait")
 	f.DurationVar(&tf.StartTimeout, "start-timeout", 90*time.Second, "destination start wait")

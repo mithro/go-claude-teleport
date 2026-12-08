@@ -57,4 +57,19 @@ var Version = "dev"
 // from them), ResolveSession looks in every config dir, and the
 // placeholder command line typed into a pane may carry --config-dir,
 // which an older claude-teleport on that host would accept but not act on.
-const Protocol = 5
+//
+// Bumped to 6 by the "what is left behind" work (issue #22):
+// gitx.SourceFacts gained OtherWorktrees and Ignored — the linked worktrees
+// that do not travel (with their uncommitted-change counts) and a summary
+// of the gitignored files that do not travel — and gitx.Plan carries both.
+// A protocol-5 source never sends them, so the plan would render no
+// warning at all: indistinguishable from "this repository has no other
+// worktrees and nothing ignored", which is the silently wrong answer the
+// warning exists to replace. The same release changed what a fresh-main
+// file listing contains (tracked files under an ignored directory now
+// travel), and that listing is made on the source host: a 5 peer would
+// still leave those files behind while the driver believes they are sent.
+// The git-source-facts op also gained an optional argument, the scope of
+// the gitignored summary (gitx.IgnoredScope); a 5 peer ignores it, which
+// only costs it work, but it has no summary to scope in the first place.
+const Protocol = 6

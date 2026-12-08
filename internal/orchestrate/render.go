@@ -212,7 +212,139 @@ func (p *Plan) renderGit(w io.Writer) {
 		}
 	}
 	dirtyCount := p.renderGitDirty(w)
+	p.renderGitLeftBehind(w)
 	p.renderGitCaveats(w, dirtyCount)
+}
+
+// renderGitLeftBehind says what the transfer leaves on the source (issue
+// #22): the other linked worktrees and the gitignored files. Both are
+// documented behaviour, but a plan that lists other caveats and is silent
+// on these reads as "nothing is left behind". These are warnings, not
+// refusals — nothing here changes what is transferred — and nothing is
+// printed when there is nothing to report (which includes a plan stored
+// before these facts were recorded).
+func (p *Plan) renderGitLeftBehind(w io.Writer) {
+	g := p.Git
+	if g.Mode == gitx.ModeNotRepo {
+		return
+	}
+	if n := len(g.OtherWorktrees); n > 0 {
+		// Fresh-main copies the whole repository, every ref included, so
+		// only the checkouts stay behind. Existing-main sends one packfile
+		// of what the session's own tip needs and creates no other branch.
+		branches := "their branches are"
+		if g.Mode == gitx.ModeExistingMain {
+			branches = "nor are their branches: only the session's own commits travel"
+		}
+		fmt.Fprintf(w, "  %d other linked worktree(s) are NOT transferred (%s):\n", n, branches)
+		for _, ow := range g.OtherWorktrees {
+			at := "[" + ow.Branch + "]"
+			var notes []string
+			switch {
+			case ow.Unborn:
+				at += " (no commits yet)"
+			case ow.Branch != "":
+			case ow.Head != "":
+				at = "[detached at " + short(ow.Head) + "]"
+				// The header's "their branches are" does not cover this
+				// one: it has no branch. Fresh-main copies the object
+				// store, so its commits do arrive — but nothing on the
+				// destination names them.
+				if g.Mode == gitx.ModeFreshMain {
+					notes = append(notes, "no branch: commits reachable only from this HEAD arrive unreferenced")
+				}
+			default:
+				at = "[unknown branch]"
+			}
+			// Uncommitted changes in a worktree that stays behind are the
+			// one thing git cannot recover from the destination, so they
+			// are spelled out per worktree rather than summed. The count
+			// is of paths (files), which is not git status's line count:
+			// that shows an untracked directory as one line.
+			switch {
+			case ow.StatusError != "":
+				notes = append(notes, fmt.Sprintf("its status could not be read (%s); any uncommitted change there exists ONLY on the source", ow.StatusError))
+			case ow.Uncommitted > 0:
+				notes = append(notes, fmt.Sprintf("%d uncommitted path(s) exist ONLY on the source", ow.Uncommitted))
+			}
+			if len(notes) > 0 {
+				at += " — " + strings.Join(notes, "; ")
+			}
+			fmt.Fprintf(w, "    %s %s\n", ow.Path, at)
+		}
+	}
+	ig := g.Ignored
+	if ig == nil {
+		return
+	}
+	// What can be done about it differs by mode: fresh-main sends ignored
+	// files when asked (so with the flag there is nothing left behind to
+	// report), existing-main never does — the same thing the
+	// "--include-ignored is inert" caveat says when the flag is passed.
+	subject, remedy := "gitignored files", "pass --include-ignored to send them"
+	switch {
+	case g.Mode == gitx.ModeExistingMain:
+		remedy = "--include-ignored is inert in existing-main mode"
+		// Only the session's checkout is moved in this mode, and Preflight
+		// asks the source to summarise only that (gitx.IgnoredSession) —
+		// the main checkout's ignored files are no part of this transfer.
+		if g.Linked {
+			subject = "gitignored files in the session's worktree"
+		}
+	case p.Options.IncludeIgnored:
+		return
+	}
+	if ig.Error != "" {
+		fmt.Fprintf(w, "  %s are NOT transferred (they could not be summarised: %s); %s\n", subject, ig.Error, remedy)
+		return
+	}
+	if ig.Files == 0 && ig.Unreadable == 0 {
+		// Nothing counted: either there is nothing, or the budget ran out
+		// before the first ignored file — which must not pass for nothing.
+		if ig.Truncated {
+			fmt.Fprintf(w, "  %s are NOT transferred (too many files to look through within the plan's work budget, so they were not counted); %s\n", subject, remedy)
+		}
+		return
+	}
+	var top []string
+	for _, t := range ig.Top {
+		top = append(top, fmt.Sprintf("%s %s", t.Path, humanSize(t.Bytes)))
+	}
+	if more := ig.Paths - len(ig.Top); more > 0 {
+		top = append(top, fmt.Sprintf("and %d smaller path(s)", more))
+	}
+	detail := ""
+	if len(top) > 0 {
+		detail = " (" + strings.Join(top, ", ") + ")"
+	}
+	unreadable := ""
+	if ig.Unreadable > 0 {
+		unreadable = fmt.Sprintf(", plus %d unreadable path(s) that are not counted", ig.Unreadable)
+	}
+	// A truncated summary is a lower bound and has to read as one: an
+	// exact-looking figure that is silently short is worse than no figure.
+	atLeast, more := "", ""
+	if ig.Truncated {
+		atLeast, more = "at least ", " — counting stopped at the plan's work budget, there are more"
+	}
+	fmt.Fprintf(w, "  %s are NOT transferred: %s%d file(s), %s%s%s%s; %s\n", subject, atLeast, ig.Files, humanSize(ig.Bytes), detail, unreadable, more, remedy)
+}
+
+// humanSize renders a byte count the way du -h and ls -h do: binary
+// multiples (1 KB = 1024 bytes) with one decimal, which is what a reader
+// comparing the plan against the source directory will be looking at.
+func humanSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	v := float64(n)
+	for _, unit := range []string{"KB", "MB", "GB", "TB"} {
+		v /= 1024
+		if v < 1024 || unit == "TB" {
+			return fmt.Sprintf("%.1f %s", v, unit)
+		}
+	}
+	return "" // unreachable: the loop returns at TB
 }
 
 func (p *Plan) renderGitDirty(w io.Writer) int {
@@ -241,12 +373,17 @@ func (p *Plan) renderGitDirty(w io.Writer) int {
 // controller ruling on this task): each line renders only when its
 // condition holds.
 //
+// (What the transfer leaves behind — other linked worktrees, gitignored
+// files — is not a limitation but a fact about this particular repository,
+// and has its own wire fields: see renderGitLeftBehind.)
+//
 // gitx.Plan carries no Submodules field — only the source-side gitx.Info
 // does, and InventoryGit's result is not persisted into the Plan — so the
 // submodule caveat cannot be conditioned on "the repo actually has
 // submodules" without adding a new wire field. Per the ruling, it is
 // instead rendered unconditionally for every repo plan, alongside the two
-// other notes that always apply to repo plans.
+// other notes that always apply to repo plans. Its WORDING depends on the
+// mode: "working trees are not synced" is true of existing-main only.
 func (p *Plan) renderGitCaveats(w io.Writer, dirtyCount int) {
 	g := p.Git
 	var notes []string
@@ -274,8 +411,18 @@ func (p *Plan) renderGitCaveats(w io.Writer, dirtyCount int) {
 	if g.Mode == gitx.ModeExistingMain && p.Options.IncludeIgnored {
 		notes = append(notes, "--include-ignored is inert in existing-main mode: gitignored destination content is preserved as-is, and ignored source files are not force-sent")
 	}
+	// What becomes of submodules depends on the mode. Fresh-main copies
+	// the repository as files, submodule working trees and .git/modules
+	// included, so they arrive as they are on the source. Existing-main
+	// moves commits and the session's dirty files only: the gitlink (the
+	// commit a submodule should be at) arrives, its working tree does not
+	// follow.
+	submodules := "submodules travel as files with the rest of the repository and arrive as they are on the source; nothing is initialised or updated on the destination"
+	if g.Mode == gitx.ModeExistingMain {
+		submodules = "submodule gitlinks transfer stale in existing-main mode: the gitlink moves, submodule working trees are not synced"
+	}
 	notes = append(notes,
-		"submodule gitlinks transfer stale: submodule working trees are not synced",
+		submodules,
 		"the relativeworktrees git extension is unsupported and fails loudly at attach; cleanliness enforced only via .git/info/exclude is not verified",
 	)
 	fmt.Fprintln(w, "  Caveats")

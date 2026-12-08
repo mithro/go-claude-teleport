@@ -53,6 +53,13 @@ type Plan struct {
 	PackEntryID  int            `json:"PackEntryID"`  // manifest entry id of the pack, NoEntry = none (existing-main only)
 	IndexEntryID int            `json:"IndexEntryID"` // manifest entry id of the index file, NoEntry = none (existing-main only)
 	DirtyEntries map[string]int `json:"DirtyEntries"` // dst path -> manifest entry id of dirty worktree files (existing-main only)
+
+	// What the transfer leaves behind on the source (issue #22). Neither
+	// changes what is transferred; they exist so the plan can SAY so. Both
+	// are source-side facts (SourceFacts) copied in by Preflight, and are
+	// empty in a plan stored before they existed.
+	OtherWorktrees []OtherWorktree `json:"OtherWorktrees"` // linked worktrees that do not travel
+	Ignored        *IgnoredSummary `json:"Ignored"`        // gitignored, untracked files that do not travel without --include-ignored
 }
 
 // SetStagedBlobs records the blob hashes the transferred index references

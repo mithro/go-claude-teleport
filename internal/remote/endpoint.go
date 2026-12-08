@@ -31,7 +31,7 @@ type Endpoint interface {
 	InventoryHost(ctx context.Context, cwd, claudeVersion string) (*claudecfg.Inventory, error)
 	InventoryGit(ctx context.Context, cwd string) (*gitx.Info, error)
 	GitDestState(ctx context.Context, mainDir, worktreeDir, branch string) (*gitx.DestState, error)
-	GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string) (*gitx.SourceFacts, error)
+	GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string, ignored gitx.IgnoredScope) (*gitx.SourceFacts, error)
 	InventoryTmux(ctx context.Context, ref *session.TmuxRef, preferredSocket, targetSession string) (*tmuxx.Facts, error)
 	TmuxSessions(ctx context.Context, socketPath string) ([]tmuxx.SessionInfo, error)
 	ListSessions(ctx context.Context) ([]SessionSummary, error)

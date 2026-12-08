@@ -135,6 +135,7 @@ func TestServeOverNetPipeStopsOnClose(t *testing.T) {
 // test, instead of silently breaking a live protocol and stored journals.
 func TestWireStructTagsMatchGoNames(t *testing.T) {
 	for _, v := range []any{gitx.Plan{}, gitx.Info{}, gitx.DestState{}, gitx.SourceFacts{},
+		gitx.OtherWorktree{}, gitx.IgnoredSummary{}, gitx.IgnoredPath{},
 		tmuxx.Facts{}, tmuxx.Plan{}, tmuxx.PaneState{}, tmuxx.SessionInfo{}} {
 		rt := reflect.TypeOf(v)
 		for i := 0; i < rt.NumField(); i++ {

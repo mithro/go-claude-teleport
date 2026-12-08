@@ -44,9 +44,11 @@ func (l *Local) GitFiles(ctx context.Context, p *gitx.Plan, excludes []string, i
 
 // GitSourceFacts answers the two source-side questions PlanTransfer and
 // the pack need: is the destination's branch tip an ancestor of ours, and
-// which staged blobs are not in the tip's tree.
-func (l *Local) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string) (*gitx.SourceFacts, error) {
-	f, err := gitx.SourceFactsOf(mainDir, indexRel, tip, destTip)
+// which staged blobs are not in the tip's tree. It also reports what the
+// transfer leaves behind on the source; ignored is how much of the
+// gitignored content the caller wants summarised.
+func (l *Local) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string, ignored gitx.IgnoredScope) (*gitx.SourceFacts, error) {
+	f, err := gitx.SourceFactsOf(mainDir, indexRel, tip, destTip, ignored)
 	if err != nil {
 		return nil, &Error{Code: "internal", Message: fmt.Sprintf("git-source-facts: %v", err)}
 	}
