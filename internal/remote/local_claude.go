@@ -237,10 +237,48 @@ func (l *Local) ConfirmClaude(ctx context.Context, ref *session.TmuxRef, id sess
 			last = fmt.Sprintf("registry status is %q, waiting for idle", reg.Status)
 		}
 		if time.Now().After(deadline) {
-			return nil, &Error{Code: "conflict", Message: fmt.Sprintf("destination Claude not confirmed within %s: %s", timeout, last)}
+			msg := fmt.Sprintf("destination Claude not confirmed within %s: %s", timeout, last)
+			// Say what the pane actually shows. "No registry entry" has many
+			// causes — not logged in, a launcher that refused the session,
+			// a missing binary, a prompt nobody answered — and the pane is
+			// the only place that says which; without it the reader is left
+			// to guess, and the guess printed next to this used to be wrong.
+			if ref != nil {
+				if screen, serr := tmuxx.CaptureScreen(ctx, t, ref.PaneID); serr == nil {
+					if tail := PaneTail(string(screen), paneTailLines); tail != "" {
+						msg += fmt.Sprintf("\n%s on %s shows:\n%s", tmuxx.RefString(ref), l.Hostname, tail)
+					}
+				}
+			}
+			return nil, &Error{Code: "conflict", Message: msg}
 		}
 		l.opts.Sleep(confirmPoll)
 	}
+}
+
+// paneTailLines is how much of the destination pane a failed confirmation
+// quotes: enough for a launcher's refusal or a login prompt, which are a
+// few lines, without pasting a whole screen into a journal.
+const paneTailLines = 12
+
+// PaneTailMarker introduces the pane excerpt in a failed confirmation's
+// message; the driver looks for it to know the reason is already on show.
+const PaneTailMarker = " shows:\n"
+
+// PaneTail returns the last n non-blank lines of a pane's screen, each
+// indented, with trailing whitespace dropped. Blank lines are skipped
+// because a pane's screen is mostly empty rows below the last output.
+func PaneTail(screen string, n int) string {
+	var lines []string
+	for _, line := range strings.Split(screen, "\n") {
+		if line = strings.TrimRight(line, " \t\r"); line != "" {
+			lines = append(lines, "    "+line)
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // samePane reports whether reg names the same tmux window and pane as ref,
