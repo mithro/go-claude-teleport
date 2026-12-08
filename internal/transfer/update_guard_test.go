@@ -212,7 +212,7 @@ func TestUpdatingManyFilesReadsTheRecordOnce(t *testing.T) {
 	h := &updateHost{p: hostPaths(home), jobID: "99999999-9999-4999-8999-999999999999", root: filepath.Join(home, "github", "proj")}
 	h.staging = job.StagingDir(h.p.DataDir, h.jobID)
 	build := func(ver string) *Manifest {
-		m := &Manifest{Version: 1, JobID: h.jobID, SessionID: sid, Roots: declRoots(h.root)}
+		m := &Manifest{Version: 1, JobID: h.jobID, SessionID: sid, Roots: declRoots(h.root), Attempt: "attempt-1"}
 		for i := 0; i < n; i++ {
 			c := fmt.Sprintf("%s of file %d", ver, i)
 			m.Entries = append(m.Entries, Entry{ID: i, Category: session.CatRepo, Dst: filepath.Join(h.root, "d", fmt.Sprintf("f%05d.go", i)), Size: int64(len(c)), Mode: 0o644, SHA256: sha(c)})

@@ -75,7 +75,15 @@ type Plan struct {
 	Collisions   []transfer.Entry `json:"collisions"`
 
 	// Additions (Plan 03):
-	JobID       string                  `json:"job_id"`
+	JobID string `json:"job_id"`
+	// Attempt names this one teleport of the session. The job id is the
+	// session id, so it is the same for every teleport of a session, and
+	// the destination's record of what a job installed is kept under it.
+	// Preflight draws a new Attempt for each plan; `continue` runs the
+	// stored plan and so keeps it. It travels in the manifest
+	// (transfer.Manifest.Attempt), and the destination replaces an
+	// installed file only for the attempt that installed it.
+	Attempt     string                  `json:"attempt,omitempty"`
 	SourceFacts *tmuxx.Facts            `json:"source_facts"` // nil when the source has no pane
 	Files       []session.FileEntry     `json:"files"`        // everything the manifest is built from (rebuilt with the capture at step 3)
 	Statuses    map[int]transfer.Status `json:"statuses"`

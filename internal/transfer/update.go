@@ -49,14 +49,15 @@ func updatable(e Entry, g *GitPaths) bool {
 // stillAsPlaced reports whether the file at e.Dst, whose current content
 // hashes to sum and whose permission bits are perm, is exactly what this
 // job's Install recorded placing there, under the same category, while the
-// job is still in progress.
+// job — this attempt of it, see installedRecord.Attempt — is still in
+// progress.
 //
 // The mode is part of it: a chmod on the destination is a change made
 // there, and the replacement would silently undo it (it installs the
 // source's mode, as a first install does).
-func stillAsPlaced(placed map[string]installedRecord, e Entry, sum string, perm os.FileMode) bool {
+func stillAsPlaced(placed map[string]installedRecord, attempt string, e Entry, sum string, perm os.FileMode) bool {
 	rec, ok := placed[filepath.Clean(e.Dst)]
-	return ok && rec.Open && rec.Kind == kindFile && rec.Category == e.Category && rec.holds(sum) && os.FileMode(rec.Mode) == perm
+	return ok && rec.Open && attempt != "" && rec.Attempt == attempt && rec.Kind == kindFile && rec.Category == e.Category && rec.holds(sum) && os.FileMode(rec.Mode) == perm
 }
 
 // updateStatus is Diff's classification of an updatable entry whose Dst
@@ -68,15 +69,15 @@ func stillAsPlaced(placed map[string]installedRecord, e Entry, sum string, perm 
 // A record that cannot be read licenses nothing (present-different): Diff
 // must not fail a whole preflight over it, and Install reads the record
 // again itself before it replaces anything.
-func updateStatus(cache *map[string]installedRecord, dataDir, jobID, stagingDir string, e Entry, sum string, perm os.FileMode, staged bool) Status {
+func updateStatus(cache *map[string]installedRecord, dataDir string, m *Manifest, stagingDir string, e Entry, sum string, perm os.FileMode, staged bool) Status {
 	if *cache == nil {
-		placed, err := loadInstalled(dataDir, jobID)
+		placed, err := loadInstalled(dataDir, m.JobID)
 		if err != nil || placed == nil {
 			placed = map[string]installedRecord{}
 		}
 		*cache = placed
 	}
-	if !stillAsPlaced(*cache, e, sum, perm) {
+	if !stillAsPlaced(*cache, m.Attempt, e, sum, perm) {
 		return PresentDifferent
 	}
 	if !staged {
@@ -183,7 +184,7 @@ func (v *validator) replacePlaced(stagingDir string, e Entry) error {
 	if err != nil {
 		return fmt.Errorf("install %s: %w; refusing to replace it", e.Dst, err)
 	}
-	if !stillAsPlaced(v.installedRec, e, was.sum, was.perm) {
+	if !stillAsPlaced(v.installedRec, v.m.Attempt, e, was.sum, was.perm) {
 		return fmt.Errorf("install %s: the destination's copy is not the one this job installed; refusing to replace it", e.Dst)
 	}
 	fresh, aside := dst+newSuffix, dst+asideSuffix
@@ -198,7 +199,7 @@ func (v *validator) replacePlaced(stagingDir string, e Entry) error {
 	// would read as changed on the destination ever after. Until then the
 	// old content may still be the one on disk, hence Prev.
 	rec := recordOf(e)
-	rec.Prev = was.sum
+	rec.Attempt, rec.Prev = v.m.Attempt, was.sum
 	if err := appendInstalled(v.p.DataDir, v.jobID, rec); err != nil {
 		return err
 	}

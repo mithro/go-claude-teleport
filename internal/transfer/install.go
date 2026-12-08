@@ -651,7 +651,7 @@ func UninstallIDs(m *Manifest, p session.Paths, ids []int) ([]string, error) {
 	for _, id := range ids {
 		want[id] = true
 	}
-	sub := &Manifest{Version: m.Version, JobID: m.JobID, SessionID: m.SessionID, SourceHost: m.SourceHost, DestHost: m.DestHost, PathMap: m.PathMap, Roots: m.Roots}
+	sub := &Manifest{Version: m.Version, JobID: m.JobID, SessionID: m.SessionID, SourceHost: m.SourceHost, DestHost: m.DestHost, PathMap: m.PathMap, Roots: m.Roots, Attempt: m.Attempt}
 	for _, e := range m.Entries {
 		if want[e.ID] {
 			sub.Entries = append(sub.Entries, e)

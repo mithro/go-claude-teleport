@@ -93,4 +93,10 @@ var Version = "dev"
 // present-different and install stops, as before); a 6 source would not
 // send an update-candidate, leaving the transfer step waiting for a file
 // that never comes.
+//
+// The manifest also gained Attempt, the name of the one teleport it
+// belongs to (the job id is the session id, the same for every teleport of
+// a session). The destination stores it with each record of what it
+// placed and replaces an installed file only for the attempt that
+// installed it; from a driver that does not send it nothing is replaced.
 const Protocol = 7

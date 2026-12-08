@@ -24,7 +24,7 @@ type updateHost struct {
 }
 
 func (h *updateHost) manifest(a, index string) *Manifest {
-	m := &Manifest{Version: 1, JobID: h.jobID, SessionID: sid, Roots: declRoots(h.root)}
+	m := &Manifest{Version: 1, JobID: h.jobID, SessionID: sid, Roots: declRoots(h.root), Attempt: "attempt-1"}
 	m.Entries = []Entry{
 		{ID: 0, Category: session.CatRepo, Dst: filepath.Join(h.root, "a.go"), Size: int64(len(a)), Mode: 0o644, SHA256: sha(a)},
 		{ID: 1, Category: session.CatRepo, Dst: filepath.Join(h.root, ".git", "index"), Size: int64(len(index)), Mode: 0o644, SHA256: sha(index)},

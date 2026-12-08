@@ -268,7 +268,7 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 					gitPaths = NewGitPaths(m)
 				}
 				if updatable(e, gitPaths) {
-					out[e.ID] = updateStatus(&placed, p.DataDir, m.JobID, stagingDir, e, sum, st.Mode().Perm(), staged)
+					out[e.ID] = updateStatus(&placed, p.DataDir, m, stagingDir, e, sum, st.Mode().Perm(), staged)
 				}
 				continue
 			}

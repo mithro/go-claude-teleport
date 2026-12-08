@@ -71,8 +71,14 @@ type Manifest struct {
 	// require the Root to have been created by this very job
 	// (jobs/<id>/roots.json) unless it is not-a-repo mode's
 	// user-chosen destination directory.
-	Roots  []Root `json:"roots,omitempty"`
-	TmpDir string `json:"-"` // where Send writes rewritten temp files ("" = os.TempDir())
+	Roots []Root `json:"roots,omitempty"`
+	// Attempt names the one teleport this manifest belongs to (the
+	// driver's Plan.Attempt). JobID cannot: it is the session id, the same
+	// for every teleport of the session. The destination stores it with
+	// each record of what it placed, and replaces an installed file with a
+	// newer copy only for a manifest of the same attempt (update.go).
+	Attempt string `json:"attempt,omitempty"`
+	TmpDir  string `json:"-"` // where Send writes rewritten temp files ("" = os.TempDir())
 }
 
 // ErrForbidden is returned by Build when an entry is a never-transferred path.

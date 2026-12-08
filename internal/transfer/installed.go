@@ -45,6 +45,13 @@ type installedRecord struct {
 	// was. CloseInstalled clears it when the job ends; a record written by
 	// a version that did not set it is closed.
 	Open bool `json:"open,omitempty"`
+	// Attempt is Manifest.Attempt of the install that placed this. Open
+	// alone is not enough to license a replacement: a record stays open
+	// when its job ends without this host hearing of it (abandoned while
+	// the destination was unreachable, the driver's journal lost, the
+	// session later driven from the other host), and the next teleport of
+	// the session has the same job id. It is a different attempt.
+	Attempt string `json:"attempt,omitempty"`
 }
 
 // holds reports whether sum is content this job placed at the record's Dst.
@@ -350,7 +357,9 @@ func (v *validator) recordPlaced(e Entry, createdDirs []string) {
 	for _, d := range createdDirs {
 		v.placed = append(v.placed, installedRecord{Dst: d, Category: e.Category, Kind: kindDir})
 	}
-	v.placed = append(v.placed, recordOf(e))
+	rec := recordOf(e)
+	rec.Attempt = v.m.Attempt
+	v.placed = append(v.placed, rec)
 }
 
 // flushInstalled writes the accumulated record. Install calls it on EVERY
