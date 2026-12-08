@@ -147,7 +147,9 @@ func TestPlaceholderConfigDirReachesClaude(t *testing.T) {
 	writeProfileTranscript(t, work, cwd, phSID, "2026-01-02T00:00:00Z")
 
 	oldExec, oldLook, oldChdir, oldIn, oldOut := execveFn, lookPathFn, chdirFn, stdinTTYFn, stdoutTTYFn
-	t.Cleanup(func() { execveFn, lookPathFn, chdirFn, stdinTTYFn, stdoutTTYFn = oldExec, oldLook, oldChdir, oldIn, oldOut })
+	t.Cleanup(func() {
+		execveFn, lookPathFn, chdirFn, stdinTTYFn, stdoutTTYFn = oldExec, oldLook, oldChdir, oldIn, oldOut
+	})
 	var gotEnv, gotArgv []string
 	var gotDir string
 	execveFn = func(path string, argv []string, env []string) error { gotArgv, gotEnv = argv, env; return nil }
