@@ -285,7 +285,7 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 		}
 		remoteDir = pr.Dir
 	case remoteDir == "":
-		if name := session.ProfileName(p.Home, p.ConfigDir); name != session.DefaultProfile {
+		if name := p.Profile().Name; name != session.DefaultProfile {
 			if pr, ok := session.FindProfile(remoteProfiles, name); ok {
 				remoteDir = pr.Dir
 			}

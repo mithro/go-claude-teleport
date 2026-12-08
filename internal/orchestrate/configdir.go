@@ -92,8 +92,11 @@ func profileDirs(profiles []session.Profile) string {
 }
 
 // describeDir names a config dir for a message: "DIR (profile NAME)".
-func describeDir(home, dir string) string {
-	if name := session.ProfileName(home, dir); name != "" {
+// known is the list of profiles of the host the directory is on
+// (HostInfo.Profiles): only that host knows what its claude-profile
+// configuration calls a directory.
+func describeDir(known []session.Profile, home, dir string) string {
+	if name := session.NameOfDir(known, home, dir); name != "" {
 		return fmt.Sprintf("%s (profile %s)", dir, name)
 	}
 	return dir
@@ -155,7 +158,7 @@ func (p *Plan) bindDest(ctx context.Context, o Options, dst remote.Endpoint) err
 	case want != "":
 		if len(located) > 0 && !holds(located, want, profiles) {
 			return refusef("session %s already exists on %s in %s; installing it into %s as well would fork it. Teleport into the profile that has it, or move it first (claude-profile migrate --move)",
-				id.Short(), host, profileDirs(located), describeDir(home, want))
+				id.Short(), host, profileDirs(located), describeDir(profiles, home, want))
 		}
 	case len(located) == 1:
 		want, why = located[0].Dir, "the session already exists there"
@@ -163,7 +166,10 @@ func (p *Plan) bindDest(ctx context.Context, o Options, dst remote.Endpoint) err
 		return refusef("session %s exists in %d config dirs on %s (%s); say which one to use with --dest-profile NAME or --dest-config-dir DIR",
 			id.Short(), len(located), host, profileDirs(located))
 	default:
-		srcName := session.ProfileName(p.SourceInfo.Home, p.Options.SourceConfigDir)
+		// The source's name for its directory, which its own list of
+		// profiles carries: an extra_profiles entry has a name its path
+		// does not show.
+		srcName := session.NameOfDir(p.SourceInfo.Profiles, p.SourceInfo.Home, p.Options.SourceConfigDir)
 		if pr, ok := session.FindProfile(profiles, srcName); ok && srcName != session.DefaultProfile {
 			want, why = pr.Dir, "the profile with the same name as the source's"
 		} else {
@@ -237,7 +243,7 @@ func adoptMovedSession(ctx context.Context, p *Plan, j *job.Journal, src, dst re
 			p.Session.ID.Short(), cur, host, len(located), profileDirs(located), p.JobID)
 	}
 	to := located[0].Dir
-	logf("session %s is no longer in %s on %s: it was moved to %s. Following it there instead of installing a second copy.", p.Session.ID.Short(), cur, host, describeDir(home, to))
+	logf("session %s is no longer in %s on %s: it was moved to %s. Following it there instead of installing a second copy.", p.Session.ID.Short(), cur, host, describeDir(p.DestInfo.Profiles, home, to))
 	if err := dst.UseConfigDir(ctx, to); err != nil {
 		return fmt.Errorf("follow the session to %s: %w", to, err)
 	}
