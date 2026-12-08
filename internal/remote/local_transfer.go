@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -173,8 +174,8 @@ func (l *Local) RemoveJob(ctx context.Context, jobID string) error {
 // and this endpoint is rooted there. It is the driver's claim, so it is
 // checked here before anything is looked at: the directory it says the
 // files came from must be one of this host's own config dirs (never a
-// repository or any other place a record could exist for), and no Claude
-// may be running the session there — the caller has only checked the
+// repository or any other place a record could exist for) or no longer
+// exist at all, and no Claude may be running the session there — the caller has only checked the
 // directory this endpoint is rooted at. transfer.Moved says what is then
 // matched, and how narrowly. Whatever of the job's is still at the old
 // path — a move that left files behind — is removed by the ordinary rule:
@@ -206,6 +207,16 @@ func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids [
 		}
 	}
 	if old == nil {
+		// Gone altogether (the profile was removed or renamed after the
+		// move): that must not stop an abandon. Nothing can be left at
+		// From/rel, nothing can be running there, and what may be matched
+		// is still bounded by the record (a session record of this job),
+		// the session's own paths and the content hash. The repository
+		// and worktree files go by the ordinary rule in the same pass.
+		if _, lerr := os.Lstat(moved.From); errors.Is(lerr, os.ErrNotExist) {
+			return transfer.UninstallIDsMoved(m, l.paths, ids, moved)
+		}
+		// There, but not a config dir: a claim nobody honest makes.
 		return nil, &Error{Code: "refused", Message: fmt.Sprintf("delete-installed: %s is not a Claude config dir on %s (known: %s), so nothing can have been moved out of it; nothing was deleted",
 			moved.From, l.Hostname, session.ProfileLabels(profilesOf(all)))}
 	}
