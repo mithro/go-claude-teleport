@@ -257,17 +257,6 @@ func TestPreflightDoesNotFallBackToAHiddenDefault(t *testing.T) {
 		}
 	}
 
-	// A copy of the session already in the hidden ~/.claude is not looked
-	// for there either: the answer is the same.
-	tr := filepath.Join(dst.paths.ProjectDir("/w/p"), sid+".jsonl")
-	os.MkdirAll(filepath.Dir(tr), 0o700)
-	os.WriteFile(tr, []byte(`{"type":"user","cwd":"/w/p"}`+"\n"), 0o600)
-	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
-	if _, err := Preflight(context.Background(), baseOptions(), src.ep, dst.ep, sid); !asRefused(err, &re) || !strings.Contains(re.Reason, "hides it") {
-		t.Fatalf("want the same refusal, got %v", err)
-	}
-	os.RemoveAll(filepath.Dir(tr))
-
 	for name, set := range map[string]func(*Options){
 		"--dest-profile work":         func(o *Options) { o.DestProfile = "work" },
 		"--dest-config-dir ~/.claude": func(o *Options) { o.DestConfigDir = dst.paths.ConfigDir },
@@ -288,4 +277,152 @@ func TestPreflightDoesNotFallBackToAHiddenDefault(t *testing.T) {
 			t.Errorf("%s: dest %q, want %q", name, p.Options.DestConfigDir, want)
 		}
 	}
+}
+
+// A job whose destination is a ~/.claude the destination's claude-profile
+// hides (the user named it with --dest-config-dir). `continue` and
+// `abandon` open fresh endpoints, which start at that very directory, so
+// rooting them there changes no path — and must still make the directory
+// the endpoint's own, or it would be neither searched nor listed.
+func TestE2EJobInAHiddenDefaultCanBeContinuedAndAbandoned(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	dstWork := addProfile(t, dst, "work")
+	claudeProfileLists(t, dst, "work", dstWork.ConfigDir) // ~/.claude exists and is hidden
+	seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
+
+	o := baseOptions()
+	o.DestConfigDir = dst.paths.ConfigDir
+	p, j := teleport(t, o, src, dst)
+	if j.Outcome != "success" || p.Options.DestConfigDir != dst.paths.ConfigDir || len(transcriptsUnder(t, dst.paths.ConfigDir)) != 1 {
+		t.Fatalf("outcome %q, dest %q, transcripts %v", j.Outcome, p.Options.DestConfigDir, transcriptsUnder(t, dst.paths.ConfigDir))
+	}
+
+	// continue
+	p, j, err := rerun(t, o, src, dst)
+	if err != nil || j.Outcome != "success" {
+		t.Fatalf("continue: %v (outcome %q)", err, j.Outcome)
+	}
+	if p.Options.DestConfigDir != dst.paths.ConfigDir || len(transcriptsUnder(t, dst.paths.ConfigDir)) != 1 || len(transcriptsUnder(t, dstWork.ConfigDir)) != 0 {
+		t.Errorf("continue: dest %q, transcripts default %v work %v", p.Options.DestConfigDir, transcriptsUnder(t, dst.paths.ConfigDir), transcriptsUnder(t, dstWork.ConfigDir))
+	}
+
+	// abandon: what internal/cli does with a stored plan before it cleans
+	// up — fresh endpoints, each side bound on its own.
+	ctx := context.Background()
+	src.ep = remote.NewLocal(src.paths, selfExe(t), src.opts)
+	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+	if _, err := dst.ep.ResolveSession(ctx, session.Selector{ID: session.ID(sid)}); err == nil {
+		t.Fatal("fixture: a fresh endpoint must not search the hidden default")
+	}
+	srcOnly, dstOnly := p.Options, p.Options
+	srcOnly.DestConfigDir, dstOnly.SourceConfigDir = "", ""
+	if err := Bind(ctx, srcOnly, src.ep, dst.ep); err != nil {
+		t.Fatal(err)
+	}
+	if err := Bind(ctx, dstOnly, src.ep, dst.ep); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := dst.ep.ResolveSession(ctx, session.Selector{ID: session.ID(sid)}); err != nil || s.Paths.ConfigDir != dst.paths.ConfigDir {
+		t.Errorf("after Bind the destination must find the job's session in the hidden default: %v", err)
+	}
+	rows, err := dst.ep.ListSessions(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Errorf("after Bind the destination must list the hidden default's session: %d rows, %v", len(rows), err)
+	}
+	hi, _ := dst.ep.Hello(ctx)
+	if got := session.ProfileLabels(hi.Profiles); got != "default, work" {
+		t.Errorf("after Bind: profiles = %s", got)
+	}
+}
+
+// --from a host that hides its ~/.claude, for a session that is in it:
+// the session is not found unasked, the error says where it did not look
+// and which flag names it, and --source-config-dir reaches it.
+func TestPreflightFromASourceThatHidesItsDefault(t *testing.T) {
+	src := newHost(t, "big-storage.example", "bob", nil)
+	dst := newHost(t, "laptop.example", "alice", nil)
+	srcWork := addProfile(t, src, "work")
+	claudeProfileLists(t, src, "work", srcWork.ConfigDir) // ~/.claude exists and is hidden
+	seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
+
+	o := baseOptions()
+	o.Direction, o.Target = "from", "bob@big-storage.example"
+	_, err := Preflight(context.Background(), o, src.ep, dst.ep, sid)
+	if err == nil {
+		t.Fatal("a session in a hidden default must not be found unasked")
+	}
+	for _, w := range []string{src.paths.ConfigDir + " was not searched", "--source-config-dir " + src.paths.ConfigDir} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("the error lacks %q: %v", w, err)
+		}
+	}
+
+	o.SourceConfigDir = src.paths.ConfigDir
+	p, j := teleport(t, o, src, dst)
+	if j.Outcome != "success" || p.Options.SourceConfigDir != src.paths.ConfigDir || len(transcriptsUnder(t, dst.paths.ConfigDir)) != 1 {
+		t.Errorf("--source-config-dir: outcome %q, source %q, transcripts %v", j.Outcome, p.Options.SourceConfigDir, transcriptsUnder(t, dst.paths.ConfigDir))
+	}
+	if _, j, err := rerun(t, o, src, dst); err != nil || j.Outcome != "success" {
+		t.Errorf("continue of a job whose source is a hidden default: %v (outcome %q)", err, j.Outcome)
+	}
+
+	// A directory the source does not have is refused, by the source.
+	src.ep = remote.NewLocal(src.paths, selfExe(t), src.opts)
+	o.SourceConfigDir = filepath.Join(src.paths.Home, ".ssh")
+	var re *RefusedError
+	if _, err := Preflight(context.Background(), o, src.ep, dst.ep, sid); !asRefused(err, &re) || !strings.Contains(re.Reason, "--source-config-dir") {
+		t.Errorf("want a refusal naming the flag, got %v", err)
+	}
+	// With --to the flag means nothing and does nothing.
+	o = baseOptions()
+	o.SourceConfigDir = filepath.Join(src.paths.Home, ".ssh")
+	if err := BindSourceChoice(context.Background(), o, src.ep); err != nil {
+		t.Errorf("--to: %v", err)
+	}
+}
+
+// The fork check looks where nothing else does: a copy of the session in
+// a ~/.claude the destination hides is still a copy a plain `claude
+// --resume` there finds. Sending the session to another profile is
+// refused, and with no flag it goes where it already is.
+func TestPreflightSeesACopyInAHiddenDefault(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	dstWork := addProfile(t, dst, "work")
+	claudeProfileLists(t, dst, "work", dstWork.ConfigDir)
+	seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
+	tr := filepath.Join(dst.paths.ProjectDir("/w/p"), sid+".jsonl")
+	os.MkdirAll(filepath.Dir(tr), 0o700)
+	os.WriteFile(tr, []byte(`{"type":"user","cwd":"/w/p"}`+"\n"), 0o600)
+
+	o := baseOptions()
+	o.DestProfile = "work"
+	var re *RefusedError
+	if _, err := Preflight(context.Background(), o, src.ep, dst.ep, sid); !asRefused(err, &re) || !strings.Contains(re.Reason, "would fork it") || !strings.Contains(re.Reason, dst.paths.ConfigDir) {
+		t.Fatalf("--dest-profile work with a copy in the hidden default must be refused as a fork, got %v", err)
+	}
+	if got := transcriptsUnder(t, dstWork.ConfigDir); len(got) != 0 {
+		t.Errorf("a second copy was installed: %v", got)
+	}
+
+	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+	p, err := Preflight(context.Background(), baseOptions(), src.ep, dst.ep, sid)
+	if err != nil || p.Options.DestConfigDir != dst.paths.ConfigDir || !strings.Contains(p.DestConfigWhy, "already exists there") {
+		t.Errorf("no flag: %v, dest %q (%s); want the directory that has it", err, destOf(p), whyOf(p))
+	}
+}
+
+func destOf(p *Plan) string {
+	if p == nil {
+		return ""
+	}
+	return p.Options.DestConfigDir
+}
+
+func whyOf(p *Plan) string {
+	if p == nil {
+		return ""
+	}
+	return p.DestConfigWhy
 }
