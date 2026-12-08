@@ -21,7 +21,8 @@ import (
 //   - A profile (anything but $HOME/.claude): the variable is set to it,
 //     replacing whatever the pane has.
 //   - $HOME/.claude, and the pane's own variable already names that very
-//     directory: the environment is left exactly as it is. This is a host
+//     directory (the same path, or the same place through symlinks): the
+//     environment is left exactly as it is. This is a host
 //     that runs Claude with the variable set to the default directory —
 //     perhaps only in its interactive shell's rc file, where the helper a
 //     teleport talks to never saw it — and Claude Code then keeps its
@@ -48,7 +49,7 @@ func placeholderEnv(env []string, p session.Paths, explicit, export bool) []stri
 	want := filepath.Clean(p.ConfigDir)
 	isDefault := want == session.DefaultConfigDir(p.Home)
 	if isDefault && !export {
-		if own := envValue(env, "CLAUDE_CONFIG_DIR"); own != "" && filepath.Clean(own) == want {
+		if own := envValue(env, "CLAUDE_CONFIG_DIR"); own != "" && namesSameDir(own, want) {
 			return env
 		}
 	}
@@ -62,6 +63,22 @@ func placeholderEnv(env []string, p session.Paths, explicit, export bool) []stri
 		out = append(out, "CLAUDE_CONFIG_DIR="+want)
 	}
 	return out
+}
+
+// namesSameDir reports whether a and b are the same directory: the same
+// path once cleaned, or — both existing — the same place once symlinks
+// are resolved (a pane exporting ~/cfg, a link to ~/.claude, runs Claude
+// on the .claude.json inside ~/.claude all the same).
+func namesSameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ra, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	rb, err := filepath.EvalSymlinks(b)
+	return err == nil && ra == rb
 }
 
 func (a *app) placeholderCmd() *cobra.Command {

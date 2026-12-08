@@ -3,15 +3,18 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/job"
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
+	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/transfer"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
@@ -166,5 +169,84 @@ func TestAbandonDeletesSessionFilesWhereTheyWereMovedTo(t *testing.T) {
 		if path, ok := strings.CutPrefix(line, "deleted "); ok && !strings.HasPrefix(path, dstHome+string(filepath.Separator)) {
 			t.Errorf("deleted outside the destination home: %s", path)
 		}
+	}
+}
+
+// The session was moved out of ~/.claude into a profile, and a Claude is
+// still running it in ~/.claude. The files of the job's that are still
+// there would be deleted too, so abandon refuses — at the same early point
+// as for the adopted config dir: before staging is removed and before the
+// job is marked abandoned.
+func TestAbandonDeleteRefusesEarlyWhileLiveInTheOldConfigDir(t *testing.T) {
+	env, home := testEnv(t)
+	dataDir := filepath.Join(home, ".local", "share", "claude-teleport")
+
+	dstHome := filepath.Join(t.TempDir(), "home", "bob")
+	dstPaths := session.Paths{Home: dstHome, ConfigDir: filepath.Join(dstHome, ".claude"), GlobalJSON: filepath.Join(dstHome, ".claude.json"), DataDir: filepath.Join(dstHome, ".local", "share", "claude-teleport"), ProcRoot: "/proc"}
+	staging := job.StagingDir(dstPaths.DataDir, tsid)
+	for _, d := range []string{dstPaths.SessionsDir(), staging} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dstPcb := profileDir(t, dstHome, "pcb")
+
+	pid := startFakeRunner(t)
+	start, err := session.ProcStartTime("/proc", pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := json.Marshal(map[string]any{
+		"pid": pid, "sessionId": tsid, "cwd": "/home/bob/work", "procStart": start,
+		"version": "2.1.247", "status": "busy", "tmux": "", "updatedAt": time.Now().UnixMilli(),
+	})
+	if err := os.WriteFile(filepath.Join(dstPaths.SessionsDir(), strconv.Itoa(pid)+".json"), reg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := job.New(dataDir, tsid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.SessionID, j.Direction = tsid, "to"
+	j.SourceHost, j.DestHost = "src.example", "dest.example"
+	m := &transfer.Manifest{Version: 1, JobID: tsid, SessionID: tsid}
+	if err := m.Save(j.ManifestPath()); err != nil {
+		t.Fatal(err)
+	}
+	plan := &orchestrate.Plan{
+		JobID: tsid, Session: &session.Session{ID: session.ID(tsid)},
+		DestInfo: remote.HostInfo{Hostname: "dest.example"}, ManifestPath: j.ManifestPath(),
+		DestMovedFrom: dstPaths.ConfigDir,
+		Options: orchestrate.Options{
+			Direction: "to", Selector: session.Selector{ID: session.ID(tsid)}, State: "auto",
+			LocalDest: &dstPaths, DestConfigDir: dstPcb, ExitTimeout: 10 * time.Second, StartTimeout: 10 * time.Second,
+		},
+	}
+	if j.Plan, err = plan.ToJSON(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, stderr := run(t, env, "abandon", tsid, "--delete-destination-files")
+	if code != ExitRefused {
+		t.Fatalf("exit %d, want ExitRefused; stdout %s stderr %s", code, out, stderr)
+	}
+	for _, want := range []string{"still running", "in " + dstPaths.ConfigDir, "before it was moved", "/exit"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to mention %q", stderr, want)
+		}
+	}
+	if _, err := os.Stat(staging); err != nil {
+		t.Errorf("staging must not have been removed yet: %v", err)
+	}
+	got, _, err := job.Open(dataDir, tsid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome == "abandoned" || got.Finished {
+		t.Errorf("the job must not be marked abandoned: outcome %q finished %v", got.Outcome, got.Finished)
 	}
 }

@@ -154,6 +154,24 @@ func TestPlaceholderEnv(t *testing.T) {
 			t.Errorf("pane exports %s, session in a profile: %s", own, got)
 		}
 	}
+	// The pane names ~/.claude through a symlink: the same directory.
+	real := t.TempDir()
+	rhome := filepath.Join(real, "home")
+	if err := os.MkdirAll(filepath.Join(rhome, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(rhome, ".claude"), filepath.Join(rhome, "cfg")); err != nil {
+		t.Fatal(err)
+	}
+	rdef := session.NewPaths(rhome, "", "", false)
+	linked := []string{"HOME=" + rhome, "CLAUDE_CONFIG_DIR=" + filepath.Join(rhome, "cfg")}
+	if got := placeholderEnv(linked, rdef, true, false); strings.Join(got, " ") != strings.Join(linked, " ") {
+		t.Errorf("pane names ~/.claude through a symlink: %v", got)
+	}
+	elsewhere := []string{"HOME=" + rhome, "CLAUDE_CONFIG_DIR=" + real}
+	if got := strings.Join(placeholderEnv(elsewhere, rdef, true, false), " "); got != "HOME="+rhome {
+		t.Errorf("pane names another existing directory: %s", got)
+	}
 	// An empty value is no value (Claude Code treats it as unset).
 	got = strings.Join(placeholderEnv([]string{"HOME=/home/a", "CLAUDE_CONFIG_DIR="}, def, true, false), " ")
 	if got != "HOME=/home/a" {

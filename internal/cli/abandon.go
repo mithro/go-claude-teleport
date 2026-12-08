@@ -118,6 +118,27 @@ func newAbandonCmd(a *app) *cobra.Command {
 				if live {
 					return fail(ExitRefused, "the destination session is still running on %s (pid %d); exit it there (/exit) and re-run `abandon %s --delete-destination-files`", p.DestInfo.Hostname, reg.PID, id.Short())
 				}
+				// The same question for the config dir the session was
+				// moved OUT of: files of the job's still there are deleted
+				// too. The destination asks it again itself
+				// (delete-installed) and is the authority; asking here
+				// refuses before staging is removed and the job is marked
+				// abandoned. A directory that is gone, or is not a config
+				// dir, cannot be asked and is left to the destination.
+				if mv := p.MovedDest(); mv != nil && dstBound {
+					if dst.UseConfigDir(ctx, mv.From) == nil {
+						reg, live, serr := dst.ClaudeStatus(ctx, session.ID(j.ID))
+						if berr := dst.UseConfigDir(ctx, mv.To); berr != nil {
+							return fail(ExitFailed, "%v", berr)
+						}
+						if serr != nil {
+							return fail(ExitFailed, "%v", serr)
+						}
+						if live {
+							return fail(ExitRefused, "the destination session is still running on %s in %s, where it was before it was moved (pid %d); exit it there (/exit) and re-run `abandon %s --delete-destination-files`", p.DestInfo.Hostname, mv.From, reg.PID, id.Short())
+						}
+					}
+				}
 			}
 
 			if err := dst.Cleanup(ctx, j.ID); err != nil {

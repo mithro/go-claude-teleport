@@ -298,10 +298,13 @@ what the job installed at the same relative path in the old one. A file
 changed since, a file the job did not install, and the directories the
 move created are left; anything of the job's still at the old path is
 removed as usual. The destination does not take the move on trust: only
-the session's own files are matched (the transcript and its `<id>/`
-directories), only when nothing is left at the old path, and only from a
-directory that is one of its config dirs with no Claude running the
-session in it. (After two moves, A to B to C, only what was installed into
+the session's own files are matched (the transcript, its `<id>/`
+directories and its `todos/<id>-agent-*.json`), only when nothing is left
+at the old path, and only from a directory that is one of its config dirs
+with no Claude running the session in it — or that no longer exists at
+all: a profile removed after the move does not stop the clean-up. A
+session still running in the old config dir is refused before anything is
+touched. (After two moves, A to B to C, only what was installed into
 A is matched.)
 
 `list`, `doctor`, `compare-config` and `status` know about profiles:
