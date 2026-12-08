@@ -85,6 +85,10 @@ type leftover struct {
 	start string // procx.StartTime when listed: the pid alone can be reused
 }
 
+// leakWait is how long a killed server and its panes' processes get to go
+// away before they are reported and killed.
+var leakWait = 15 * time.Second
+
 // stopTmuxServer kills the server on socketPath and waits for it, and for
 // the process tmux started in each of its panes, to be gone.
 func stopTmuxServer(t testing.TB, socketPath string, server int) {
@@ -117,7 +121,7 @@ func stopTmuxServer(t testing.TB, socketPath string, server int) {
 		start, err := procx.StartTime("/proc", pid)
 		return err == nil && start == pids[pid].start && !zombie(pid)
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(leakWait)
 	for len(pids) > 0 {
 		for pid := range pids {
 			if !alive(pid) {
@@ -130,7 +134,7 @@ func stopTmuxServer(t testing.TB, socketPath string, server int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for pid, l := range pids {
-		t.Errorf("%s: %s (pid %d) of the test tmux server on %s was still running 15 seconds after kill-server; killing it", t.Name(), l.what, pid, socketPath)
+		t.Errorf("%s: %s (pid %d) of the test tmux server on %s was still running %s after kill-server; killing it", t.Name(), l.what, pid, socketPath, leakWait)
 		if alive(pid) {
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
