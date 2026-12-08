@@ -78,6 +78,39 @@ func TestIsRecordPrefix(t *testing.T) {
 	}
 }
 
+func TestIsSameJSON(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		mustWrite(t, p, content)
+		return p
+	}
+	base := write("base", `{"path":"/home/bob/x","n":1.50,"l":[1,2]}`)
+	for _, tc := range []struct {
+		name, content string
+		want          bool
+	}{
+		{"identical", `{"path":"/home/bob/x","n":1.50,"l":[1,2]}`, true},
+		{"re-indented with sorted keys", "{\n  \"l\": [\n    1,\n    2\n  ],\n  \"n\": 1.50,\n  \"path\": \"/home/bob/x\"\n}\n", true},
+		{"a different value", `{"path":"/home/bob/y","n":1.50,"l":[1,2]}`, false},
+		{"a different number spelling", `{"path":"/home/bob/x","n":1.5,"l":[1,2]}`, false},
+		{"array order matters", `{"path":"/home/bob/x","n":1.50,"l":[2,1]}`, false},
+		{"not JSON", `{"path":`, false},
+		{"empty", ``, false},
+	} {
+		got, err := IsSameJSON(write("other", tc.content), base)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: IsSameJSON = %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := IsSameJSON(filepath.Join(dir, "missing"), base); err == nil {
+		t.Error("a missing existing file must be an error")
+	}
+	if _, err := IsSameJSON(base, filepath.Join(dir, "missing")); err == nil {
+		t.Error("a missing incoming file must be an error")
+	}
+}
+
 // TestIsRecordPrefixOfCopyWrittenByReencodingRewrite covers the transition
 // from the decode/re-encode rewrite to the token-level one. A destination
 // may still hold a transcript an earlier teleport wrote with the old
