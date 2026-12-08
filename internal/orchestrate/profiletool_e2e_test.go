@@ -195,3 +195,97 @@ func TestE2EBrokenClaudeProfileFallsBackToTheNamingPattern(t *testing.T) {
 		}
 	}
 }
+
+// Where `claude` is claude-profile's launcher, the launcher decides what
+// can be resumed: it looks a session up in the profiles of its own list
+// only. A directory it hides is therefore refused at preflight even when
+// named with --dest-config-dir (which works on a host with a plain
+// `claude`: TestE2EHiddenDestProfileIsNotOfferedButCanBeNamed).
+func TestBindDestRefusesAHiddenDirectoryUnderClaudeProfile(t *testing.T) {
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	dstOld := addProfile(t, dst, "old")
+	dstWork := addProfile(t, dst, "work")
+	claudeProfileLists(t, dst, "default", dst.paths.ConfigDir, "work", dstWork.ConfigDir) // no "old"
+	hi, err := dst.ep.Hello(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hi.HasClaudeProfile, hi.ClaudeIsProfileLauncher = true, true
+	newPlan := func() *Plan {
+		dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+		p := &Plan{DestInfo: hi, Session: &session.Session{ID: session.ID(sid)}}
+		p.SourceInfo.Home = "/home/alice"
+		p.Options.SourceConfigDir = "/home/alice/.claude"
+		return p
+	}
+	var re *RefusedError
+	err = newPlan().bindDest(context.Background(), Options{DestConfigDir: dstOld.ConfigDir}, dst.ep)
+	if !asRefused(err, &re) {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+	for _, w := range []string{"only in a profile of its own list", dstOld.ConfigDir, ": work)"} {
+		if !strings.Contains(re.Reason, w) {
+			t.Errorf("refusal lacks %q: %s", w, re.Reason)
+		}
+	}
+	p := newPlan()
+	if err := p.bindDest(context.Background(), Options{DestConfigDir: dstWork.ConfigDir}, dst.ep); err != nil || p.Options.DestConfigDir != dstWork.ConfigDir {
+		t.Errorf("--dest-config-dir on a listed profile: %v (dest %q)", err, p.Options.DestConfigDir)
+	}
+}
+
+// ignore_profiles ["default"] on the destination, and a teleport with no
+// flags whose source profile has no namesake there: the only place left
+// is the ~/.claude the helper happens to start at, which the user hid. It
+// is not chosen unasked; the refusal says what to choose from. Naming it
+// is a choice and is honoured.
+func TestPreflightDoesNotFallBackToAHiddenDefault(t *testing.T) {
+	src := newHost(t, "laptop.example", "alice", nil)
+	dst := newHost(t, "big-storage.example", "bob", nil)
+	dstWork := addProfile(t, dst, "work")
+	claudeProfileLists(t, dst, "work", dstWork.ConfigDir) // ~/.claude exists and is not listed
+	seedSession(t, src, filepath.Join(src.paths.Home, "proj"))
+
+	_, err := Preflight(context.Background(), baseOptions(), src.ep, dst.ep, sid)
+	var re *RefusedError
+	if !asRefused(err, &re) {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+	for _, w := range []string{dst.paths.ConfigDir, "hides it", "--dest-profile", ": work)", "--dest-config-dir"} {
+		if !strings.Contains(re.Reason, w) {
+			t.Errorf("refusal lacks %q: %s", w, re.Reason)
+		}
+	}
+
+	// A copy of the session already in the hidden ~/.claude is not looked
+	// for there either: the answer is the same.
+	tr := filepath.Join(dst.paths.ProjectDir("/w/p"), sid+".jsonl")
+	os.MkdirAll(filepath.Dir(tr), 0o700)
+	os.WriteFile(tr, []byte(`{"type":"user","cwd":"/w/p"}`+"\n"), 0o600)
+	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+	if _, err := Preflight(context.Background(), baseOptions(), src.ep, dst.ep, sid); !asRefused(err, &re) || !strings.Contains(re.Reason, "hides it") {
+		t.Fatalf("want the same refusal, got %v", err)
+	}
+	os.RemoveAll(filepath.Dir(tr))
+
+	for name, set := range map[string]func(*Options){
+		"--dest-profile work":         func(o *Options) { o.DestProfile = "work" },
+		"--dest-config-dir ~/.claude": func(o *Options) { o.DestConfigDir = dst.paths.ConfigDir },
+	} {
+		dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+		o := baseOptions()
+		set(&o)
+		p, err := Preflight(context.Background(), o, src.ep, dst.ep, sid)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		want := dstWork.ConfigDir
+		if o.DestConfigDir != "" {
+			want = dst.paths.ConfigDir
+		}
+		if p.Options.DestConfigDir != want {
+			t.Errorf("%s: dest %q, want %q", name, p.Options.DestConfigDir, want)
+		}
+	}
+}
