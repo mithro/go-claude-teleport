@@ -462,7 +462,9 @@ here with `--from <host>` to inspect it locally).
   fresh-main transfer; when the repository already exists on the
   destination, gitignored destination content is preserved as-is and
   ignored source files are not force-sent. The plan still says how much
-  gitignored content stays behind.
+  gitignored content stays behind; in this mode the figure covers only
+  the checkout the session runs in (the main checkout's ignored files
+  are no part of the transfer when a linked worktree is being attached).
 - **Other linked worktrees are never transferred.** In a fresh-main
   transfer their branches travel with the repository, their checkouts do
   not; in existing-main mode only the session's own commits travel. The
