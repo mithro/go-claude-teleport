@@ -142,30 +142,42 @@ func ParseProfileList(data []byte, home string) (profiles []Profile, skipped []s
 //
 // A directory that fits the naming pattern — $HOME/.claude, a
 // $HOME/.claude-NAME — is kept as listed: it is what was accepted before
-// anything was asked. Any other is kept only when it is an existing
-// directory (not a file) that is not "/", not the home directory nor one
-// that contains it, not reserved (Claude Desktop's under another name),
-// and not inside ~/.claude or inside the directory of another profile
-// that was kept. skipped says what was passed over, and why.
+// anything was asked. The one exception is such a name that leads, through
+// a symlink, to "/", the home directory or one that contains it. Any other
+// directory is kept only when it is an existing directory (not a file)
+// that is not "/", not the home directory nor one that contains it, not
+// reserved (Claude Desktop's under another name), not inside ~/.claude,
+// and neither inside nor around the directory of another profile that was
+// kept. skipped says what was passed over, and why.
 func VetProfileList(home string, in []Profile) (kept []Profile, skipped []string) {
 	realHome, realDefault := realDir(home), realDir(DefaultConfigDir(home))
 	skip := func(p Profile, why string) {
 		skipped = append(skipped, fmt.Sprintf("%s (its directory %s %s)", Printable(p.Name), Printable(p.Dir), why))
 	}
+	// Nothing is ever rooted at "/", the home directory or a directory
+	// that contains it, whatever it is called: judged by the real path, so
+	// a ~/.claude-x that is a symlink to "/" is caught too.
+	tooWide := func(real string) bool {
+		return real == string(filepath.Separator) || within(real, realHome)
+	}
 	var extra []Profile
 	for _, p := range in {
+		real := realDir(p.Dir)
 		if fitsPattern(home, p.Dir) {
+			if tooWide(real) {
+				skip(p, "leads to the home directory or one that contains it")
+				continue
+			}
 			kept = append(kept, p)
 			continue
 		}
 		fi, err := os.Stat(p.Dir)
-		real := realDir(p.Dir)
 		switch {
 		case err != nil:
 			skip(p, "does not exist")
 		case !fi.IsDir():
 			skip(p, "is not a directory")
-		case real == string(filepath.Separator) || within(real, realHome):
+		case tooWide(real):
 			skip(p, "is the home directory or contains it")
 		case p.Reserved || within(realDefault, real):
 			skip(p, "is Claude Desktop's: reserved")
@@ -173,19 +185,35 @@ func VetProfileList(home string, in []Profile) (kept []Profile, skipped []string
 			extra = append(extra, p)
 		}
 	}
-	// Inside another profile: judged against what stands, the pattern's
-	// directories first and then the others in the tool's order, so two
-	// entries nested in each other do not rule each other out.
+	// Two profiles, one inside the other: files of the inner one would be
+	// files of the outer one too. Which is passed over does not depend on
+	// the names (the order of the list): the others are judged outermost
+	// first, so of a nested pair the OUTER one is kept and the inner one
+	// passed over — unless the inner one is a ~/.claude-NAME, which is
+	// kept as listed, and then it is the outer one that goes.
+	depth := func(p Profile) int { return strings.Count(realDir(p.Dir), string(filepath.Separator)) }
+	sort.SliceStable(extra, func(i, j int) bool {
+		if di, dj := depth(extra[i]), depth(extra[j]); di != dj {
+			return di < dj
+		}
+		return extra[i].Name < extra[j].Name
+	})
 	for _, p := range extra {
-		real, inside := realDir(p.Dir), ""
+		real, why := realDir(p.Dir), ""
 		for _, q := range kept {
-			if qr := realDir(q.Dir); qr != real && within(qr, real) {
-				inside = q.Name
+			switch qr := realDir(q.Dir); {
+			case qr == real: // a second name for the same directory
+			case within(qr, real):
+				why = "is inside the directory of profile " + Printable(q.Name)
+			case within(real, qr):
+				why = "contains the directory of profile " + Printable(q.Name)
+			}
+			if why != "" {
 				break
 			}
 		}
-		if inside != "" {
-			skip(p, "is inside the directory of profile "+Printable(inside))
+		if why != "" {
+			skip(p, why)
 			continue
 		}
 		kept = append(kept, p)

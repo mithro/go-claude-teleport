@@ -194,16 +194,23 @@ func ProfileLabels(profiles []Profile) string {
 // CLAUDE_CONFIG_DIR in its environment, so its global config is
 // $HOME/.claude.json; any other directory can only be reached by setting
 // the variable, which also moves the global config inside it. Asking for
-// the directory p already has changes nothing — in particular it keeps a
+// the directory p already has changes no path — in particular it keeps a
 // CLAUDE_CONFIG_DIR that was explicitly set to $HOME/.claude.
+//
+// Whoever calls this chose the directory, and the result says so (Named)
+// in the one case where nothing else does: $HOME/.claude without
+// CLAUDE_CONFIG_DIR set.
 func (p Paths) WithConfigDir(dir string) Paths {
 	dir = filepath.Clean(dir)
 	if dir == filepath.Clean(p.ConfigDir) {
+		p.Named = p.Named || (dir == DefaultConfigDir(p.Home) && !p.ConfigDirFromEnv)
 		return p
 	}
 	q := p
 	q.ConfigDir = dir
+	q.Named = false
 	if dir == DefaultConfigDir(p.Home) {
+		q.Named = true
 		q.ConfigDirFromEnv = false
 		q.GlobalJSON = filepath.Join(p.Home, ".claude.json")
 	} else {
@@ -261,8 +268,9 @@ func reservedDir(home, dir string) bool {
 // $HOME/.claude out of its list for one reason, ignore_profiles
 // ["default"], and what is hidden is not searched and not offered.
 //
-// A $HOME/.claude that WAS named (CLAUDE_CONFIG_DIR, --config-dir) is
-// p's own like any other named directory and is not hidden.
+// A $HOME/.claude that WAS named (CLAUDE_CONFIG_DIR, --config-dir, a
+// driver that re-rooted the endpoint there: Named) is p's own like any
+// other named directory and is not hidden.
 func (p Paths) OwnHidden() bool {
 	found, fromTool := p.discovered()
 	return p.ownHidden(found, fromTool)
@@ -270,7 +278,7 @@ func (p Paths) OwnHidden() bool {
 
 func (p Paths) ownHidden(found []Profile, fromTool bool) bool {
 	dir := filepath.Clean(p.ConfigDir)
-	if !fromTool || p.ConfigDirFromEnv || dir != DefaultConfigDir(p.Home) {
+	if !fromTool || p.ConfigDirFromEnv || p.Named || dir != DefaultConfigDir(p.Home) {
 		return false
 	}
 	for _, f := range found {
@@ -414,10 +422,25 @@ func (p Paths) AllPaths() []Paths {
 	for _, pr := range profiles {
 		if dir := filepath.Clean(pr.Dir); !seen[dir] {
 			seen[dir] = true
+			if dir == filepath.Clean(p.ConfigDir) {
+				out = append(out, p)
+				continue
+			}
 			out = append(out, p.WithConfigDir(pr.Dir))
 		}
 	}
 	return out
+}
+
+// HiddenHint is what a search that found nothing adds when it did not look
+// in p's own $HOME/.claude because the host's claude-profile hides it
+// (OwnHidden): where it did not look, and how to make it. "" otherwise.
+func (p Paths) HiddenHint() string {
+	if !p.OwnHidden() {
+		return ""
+	}
+	return fmt.Sprintf("%s was not searched: claude-profile hides it on this host (ignore_profiles). To look there, name it: --config-dir %s on that machine itself, --source-config-dir %s when it is the source of a --from",
+		p.ConfigDir, p.ConfigDir, p.ConfigDir)
 }
 
 // KnownConfigDir reports whether dir is a config dir of this host that an
@@ -496,17 +519,31 @@ func LocateSessionIn(all []Paths, id ID) ([]Profile, error) {
 // A selector matching DIFFERENT sessions in different config dirs (a
 // short prefix) is ambiguous exactly as it is within one.
 func ResolveAcross(base Paths, sel Selector, probe PaneProbe) (*Session, error) {
-	all := base.DistinctPaths()
+	return ResolveAcrossIn(base, base.DistinctPaths(), sel, probe)
+}
+
+// ResolveAcrossIn is ResolveAcross over an explicit list of config dirs
+// (each real directory once); base is the caller's own, which says what
+// was named and what was left out.
+func ResolveAcrossIn(base Paths, all []Paths, sel Selector, probe PaneProbe) (*Session, error) {
+	// A search that finds nothing says so with what it did not look in.
+	hinted := func(err error) error {
+		if h := base.HiddenHint(); h != "" && errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("%w. %s", err, h)
+		}
+		return err
+	}
 	switch len(all) {
 	case 0:
 		// base is a hidden $HOME/.claude and claude-profile lists nothing.
-		return nil, fmt.Errorf("%w: this host has no Claude config dir to search: claude-profile lists no profile and hides %s (name a directory with --config-dir)", ErrNotFound, base.ConfigDir)
+		return nil, hinted(fmt.Errorf("%w: this host has no Claude config dir to search: claude-profile lists no profile", ErrNotFound))
 	case 1:
 		// all[0] is base itself, unless base is hidden.
-		return Resolve(all[0], sel, probe)
+		s, err := Resolve(all[0], sel, probe)
+		return s, hinted(err)
 	}
 	if sel.Current && sel.ID == "" && sel.TmuxPane == "" {
-		return nil, noSelectionError(all)
+		return nil, hinted(noSelectionError(all))
 	}
 	var hits []*Session
 	var notFound error
@@ -524,7 +561,7 @@ func ResolveAcross(base Paths, sel Selector, probe PaneProbe) (*Session, error) 
 		}
 	}
 	if len(hits) == 0 {
-		return nil, fmt.Errorf("%w (looked in %d config dirs: %s)", notFound, len(all), ProfileLabels(base.AllProfiles()))
+		return nil, hinted(fmt.Errorf("%w (looked in %d config dirs: %s)", notFound, len(all), pathLabels(all)))
 	}
 	ids := map[ID]bool{}
 	for _, s := range hits {
@@ -540,8 +577,12 @@ func ResolveAcross(base Paths, sel Selector, probe PaneProbe) (*Session, error) 
 	if len(hits) == 1 {
 		return hits[0], nil
 	}
-	if base.ConfigDirFromEnv && filepath.Clean(hits[0].Paths.ConfigDir) == filepath.Clean(base.ConfigDir) {
-		return hits[0], nil
+	if base.ConfigDirFromEnv || base.Named {
+		for _, s := range hits {
+			if filepath.Clean(s.Paths.ConfigDir) == filepath.Clean(base.ConfigDir) {
+				return s, nil
+			}
+		}
 	}
 	var running []*Session
 	var where []string
@@ -555,6 +596,15 @@ func ResolveAcross(base Paths, sel Selector, probe PaneProbe) (*Session, error) 
 		return running[0], nil
 	}
 	return nil, fmt.Errorf("session %s exists in %d config dirs (%s); choose one with --config-dir DIR, or remove the stale copy", hits[0].ID, len(hits), strings.Join(where, ", "))
+}
+
+// pathLabels names the config dirs of all for a message.
+func pathLabels(all []Paths) string {
+	ps := make([]Profile, 0, len(all))
+	for _, p := range all {
+		ps = append(ps, p.Profile())
+	}
+	return ProfileLabels(ps)
 }
 
 // noSelectionError is resolveCurrent's "nothing was selected" answer for a

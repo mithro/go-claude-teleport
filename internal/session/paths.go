@@ -37,6 +37,16 @@ type Paths struct {
 	// and what it learns crosses as HostInfo.Profiles. A Paths received
 	// from another host is never used to discover profiles.
 	Profiles *ProfileSource `json:"-"`
+	// Named records that something chose this config dir on purpose
+	// although the environment did not set CLAUDE_CONFIG_DIR: the driver
+	// re-rooted an endpoint here (WithConfigDir), or the session being
+	// asked about is the one this very process runs inside. It matters
+	// for one directory only, a $HOME/.claude that the host's
+	// claude-profile hides (OwnHidden): named, it is searched and listed
+	// like any other. Unlike ConfigDirFromEnv it says nothing about where
+	// the global config is. It does not cross the wire: each side knows
+	// for itself what it was told.
+	Named bool `json:"-"`
 }
 
 // NewPaths computes Paths from the environment inputs. configDir is the
