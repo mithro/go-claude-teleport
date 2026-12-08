@@ -139,7 +139,7 @@ claude-teleport version
 With `--from`, selection runs on the remote machine with the same rules.
 
 The session is looked for in **every** Claude config dir on the source —
-`~/.claude` and each `~/.claude-NAME` profile (see
+`~/.claude` and each profile (see
 [Profiles](#profiles-more-than-one-claude-config-dir)) — so
 `CLAUDE_CONFIG_DIR` does not have to be set to teleport a session that
 lives in a profile. `--config-dir DIR` restricts the search to one.
@@ -152,8 +152,8 @@ lives in a profile. `--config-dir DIR` restricts the search to one.
 | `-o KEY=VALUE` | ssh option override (`User`, `Port`, `IdentityFile`, `StrictHostKeyChecking=accept-new`, …) |
 | `--dest-path DIR` | put the session's cwd at DIR on the destination instead of the same path (must be absolute) |
 | `--map SRC=DST` | extra absolute path prefix rewrite, repeatable |
-| `--dest-profile NAME` | put the session in the destination's profile NAME (`~/.claude-NAME`; `default` is `~/.claude`) |
-| `--dest-config-dir DIR` | the same, naming the destination config dir itself (absolute; must already be a config dir there) |
+| `--dest-profile NAME` | put the session in the destination's profile NAME, as `claude-profile list` names it there (`~/.claude-NAME`, or a directory its `extra_profiles` gives that name; `default` is `~/.claude`) |
+| `--dest-config-dir DIR` | the same, naming the destination config dir itself (absolute; must already be a config dir there: a profile, or `~/.claude`, or a `~/.claude-NAME` Claude Code has used) |
 | `--state auto\|running\|suspended\|idle` | destination end state; `auto` (default) preserves the source state |
 | `--allow-config-drift` | turn blocking configuration drift into warnings |
 | `--force` | allow non-fast-forward replacement of an existing copy of *this* session |
@@ -221,12 +221,51 @@ same size and SHA-256 as the source.
 
 ### Profiles: more than one Claude config dir
 
-A machine can hold several Claude config dirs: `~/.claude`, plus one
-`~/.claude-NAME` per profile when
-[claude-profile](https://github.com/mithro/go-claude-profile) (or a
-hand-set `CLAUDE_CONFIG_DIR`) is in use. A directory counts as a profile
-when it holds a `.claude.json` or `.credentials.json`. `~/.claude` is the
-profile called `default`.
+A machine can hold several Claude config dirs: `~/.claude`, plus one per
+profile when [claude-profile](https://github.com/mithro/go-claude-profile)
+(or a hand-set `CLAUDE_CONFIG_DIR`) is in use. `~/.claude` is the profile
+called `default`.
+
+Which directories are profiles, and what each is called, is
+claude-profile's to say, so a machine that has it is **asked**:
+claude-teleport runs `claude-profile list --json` there and takes the
+`profiles` it prints — each machine asks its own claude-profile, the
+remote one through the helper. That list is used as it is:
+
+- a profile outside the `~/.claude-NAME` pattern (an `extra_profiles`
+  entry in claude-profile's `config.json`) is a profile everywhere one is
+  used: it is searched for the session, listed by `list` and `doctor`,
+  accepted by `--config-dir`, chosen by `--dest-profile NAME` and
+  `--dest-config-dir DIR`, matched by name with the other machine's, and
+  found again by `continue` and `abandon`;
+- a profile claude-profile leaves out (`ignore_profiles`, or a directory
+  whose name it does not accept, such as `~/.claude-work.bak`) is not
+  searched and not offered. Naming its **directory** still works —
+  `--config-dir DIR` on this machine, `--dest-config-dir DIR` for the
+  other — provided it is `~/.claude` or a `~/.claude-NAME` that Claude
+  Code has used: hiding a profile says what to look through, not that the
+  directory stopped being a Claude config dir. Such a directory has no
+  profile name, so it is not matched with a same-named profile on the
+  other machine, and `--dest-profile` cannot name it;
+- `~/.claude` is also listed when it does not exist yet (claude-profile
+  lists only what exists): a Claude started without `CLAUDE_CONFIG_DIR`
+  would create it.
+
+The tool is asked at most once per run, and only by a command that needs
+the list. It is given 10 seconds, no input and a minimal environment
+(`HOME`, `PATH`, `USER`, `LOGNAME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`):
+nothing of a Claude session the teleport may be running inside.
+
+Without claude-profile, the profiles are `~/.claude` and every
+`~/.claude-NAME` that holds a `.claude.json` or `.credentials.json`. The
+same list is the fallback when claude-profile is installed but cannot be
+used — it exits non-zero (too old to have `list --json`, or its own
+`config.json` is refused), does not answer in time, or prints something
+else than the expected JSON. That never fails a teleport. It is reported
+once: as a `warning:` line on the machine where it happened, as a
+`profile source` row marked `WARNING` in `claude-teleport doctor` there,
+and inside the refusal when the other machine turns down a config dir it
+would have known with the list.
 
 The destination config dir is chosen in this order, and the plan prints
 the choice and the reason (`config SRC -> DST`):
@@ -271,8 +310,8 @@ what it installed elsewhere is removed.
 `list`, `doctor`, `compare-config` and `status` know about profiles:
 `list` shows the sessions of every config dir with a PROFILE column
 (`--config-dir DIR` for one only), `doctor` reports the profiles found
-locally and on the remote, and whether `claude` is claude-profile's
-launcher, and `compare-config` compares the session's own config dir with
+locally and on the remote, where the local list came from (`profile
+source`), and whether `claude` is claude-profile's launcher, and `compare-config` compares the session's own config dir with
 the same-named profile on the other machine, else its default
 (`--dest-profile` / `--dest-config-dir` to choose another; unlike a
 teleport it does not look for where the session already is).
@@ -517,14 +556,27 @@ here with `--from <host>` to inspect it locally).
   typed into the destination pane names the config dir only for a
   profile. For `~/.claude` it relies on the pane's shell not exporting
   `CLAUDE_CONFIG_DIR` for some other directory.
-- **Profiles are found by directory name only.** `~/.claude` and every
-  `~/.claude-NAME` holding a `.claude.json` or `.credentials.json` are
-  searched; claude-profile's own `extra_profiles` / `ignore_profiles`
-  settings are not read. A local directory outside those rules can be
-  named with `--config-dir`; a remote machine accepts only the directories
-  found that way (plus its own `CLAUDE_CONFIG_DIR`, if its login
-  environment sets one), so that the other side cannot choose an arbitrary
-  place to write session files.
+- **Profiles are what each machine's claude-profile lists.** A remote
+  machine accepts only its own profiles, `~/.claude`, a `~/.claude-NAME`
+  Claude Code has used, and its own `CLAUDE_CONFIG_DIR` if its login
+  environment sets one, so that the other side cannot choose an arbitrary
+  place to write session files. A local directory outside those rules can
+  be named with `--config-dir`.
+- **A remote claude-profile that cannot be asked is only visible there.**
+  The remote helper falls back to the naming pattern and its warning is
+  not relayed: `claude-teleport doctor <host>` shows the profiles the
+  host reported but not why an expected one is missing. Run
+  `claude-teleport doctor` on that host. The helper's environment is a
+  non-interactive ssh login's, so an `XDG_CONFIG_HOME` set only in an
+  interactive shell is not seen by the claude-profile it asks.
+- **The profile list is read once per run.** A profile created or hidden
+  while a teleport is running is seen by the next command.
+- **Reserved profiles are told by directory.** claude-profile marks as
+  reserved any profile whose directory is `~/.claude` under another name
+  (`reserved` in its list). claude-teleport refuses the path `~/.claude`
+  on a host whose `claude` is claude-profile but does not read that
+  flag, so a profile that reaches `~/.claude` through a symlink at
+  another path is not recognised as reserved at preflight.
 - **`-p` (print) session confirmation is best-effort.** Non-interactive
   runs are confirmed via the registry's `status` turning `busy` after a
   turn rather than a prompt actually being reached on screen.

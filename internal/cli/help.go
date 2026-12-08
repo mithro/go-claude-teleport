@@ -38,12 +38,16 @@ Session selector (<session>), in order of resolution:
      Claude or its placeholder identifies the session
 With --from, selection runs on the remote (the source) with the same rules.
 Every Claude config dir on the source is searched: ~/.claude and each
-~/.claude-NAME profile. --config-dir DIR restricts the search to one.
+profile. --config-dir DIR restricts the search to one.
 
 Profiles (claude-profile, or any CLAUDE_CONFIG_DIR): the destination config
 dir is --dest-profile/--dest-config-dir if given, else where the session
 already is on the destination, else the profile with the same name as the
 source's, else ~/.claude. The plan prints the choice and why.
+A machine that has claude-profile is asked for its profiles
+(claude-profile list --json), so a profile outside ~/.claude-NAME counts
+and one it hides is not searched or offered; without it, or when it cannot
+be asked (doctor says so), profiles are ~/.claude and ~/.claude-NAME.
 
 Options:
   --via HOST              jump host(s), repeatable, outermost first; composes with ProxyJump
@@ -51,8 +55,10 @@ Options:
   --dest-path DIR         put the session's cwd at DIR instead of the same path (implies a --map)
   --map SRC=DST           extra path prefix rewrite, repeatable
   --dest-profile NAME     put the session in the destination's profile NAME
-                          (~/.claude-NAME; "default" is ~/.claude)
+                          (as claude-profile list names it there;
+                          "default" is ~/.claude)
   --dest-config-dir DIR   the same, naming the destination config dir itself
+                          (also reaches a profile claude-profile hides)
   --state auto|running|suspended|idle
                           destination end state; auto preserves the source state
   --allow-config-drift    turn blocking configuration drift into warnings
