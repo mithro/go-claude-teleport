@@ -127,3 +127,42 @@ func TestUninstallDropsTheRecordOfWhatItRemoved(t *testing.T) {
 		t.Errorf("a file that appeared after the job's own was removed is not the job's: %v", err)
 	}
 }
+
+// Exactly what a move between profiles takes along of what a teleport
+// installs; see movedWithSession.
+func TestMovedWithSession(t *testing.T) {
+	other := "0f0e0d0c-0b0a-4908-8706-050403020100"
+	for rel, want := range map[string]bool{
+		"projects/-p/" + sid + ".jsonl":                   true,
+		"projects/-p/" + sid:                              true,
+		"projects/-p/" + sid + "/subagents/agent-1.jsonl": true,
+		"file-history/" + sid + "/abc@v1":                 true,
+		"tasks/" + sid + "/1.json":                        true,
+		"session-env/" + sid + "/env":                     true,
+		"todos/" + sid + "-agent-" + sid + ".json":        true,
+		"todos/" + sid + "-agent-" + other + ".json":      true,
+
+		"todos/" + sid + ".json":                      false, // not moved by migrate
+		"todos/" + other + "-agent-" + sid + ".json":  false, // another session's
+		"todos/" + sid + "-agent-x.json/deeper":       false,
+		"projects/-p/memory/notes.md":                 false,
+		"projects/-p/agent-1.jsonl":                   false, // never installed
+		"projects/-p/" + other + ".jsonl":             false,
+		"projects/-p/" + other + "/" + sid + ".jsonl": false, // the id deeper in another session's dir
+		"projects/-p/" + sid + ".jsonl.bak":           false,
+		"projects/" + sid + ".jsonl":                  false,
+		"uploads/" + sid + "/f":                       false,
+		"debug/" + sid + ".txt":                       false,
+		"security_warnings_state_" + sid + ".json":    false,
+		sid + ".jsonl":                                false,
+		"plugins/" + sid + "/x":                       false,
+		"projects/-p/../../tasks/" + sid + "/1.json":  true, // cleaned first
+	} {
+		if got := movedWithSession(filepath.FromSlash(rel), sid); got != want {
+			t.Errorf("%s: %v, want %v", rel, got, want)
+		}
+	}
+	if movedWithSession("projects/-p/.jsonl", "") {
+		t.Error("an empty session id matches nothing")
+	}
+}

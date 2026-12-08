@@ -679,9 +679,9 @@ func UninstallIDs(m *Manifest, p session.Paths, ids []int) ([]string, error) {
 // when all of this holds:
 //
 //   - To is the config dir the uninstall runs in;
-//   - the path belongs to the manifest's session (ffAllowed: the
-//     transcript and the <id>/ sidecars — exactly what a move between
-//     profiles takes, and nothing a profile shares between sessions);
+//   - the path is one a move of the manifest's session takes along
+//     (movedWithSession: the transcript, the <id>/ sidecars and its
+//     agent todo files — nothing a profile shares between sessions);
 //   - nothing exists at the path under From any more. A file that is
 //     still where the job wrote it was not moved, and whatever sits at
 //     the same place under To is then somebody else's;
@@ -716,6 +716,46 @@ func (mv *Moved) check(p session.Paths) error {
 	return nil
 }
 
+// movedWithSession reports whether rel, a path relative to a config dir,
+// is one a move of session id between profiles takes along AND a teleport
+// installs: the intersection of claude-profile's migrate
+// (go-claude-profile internal/migrate.New) and session.InventoryFiles.
+//
+//	projects/<project>/<id>.jsonl       the transcript
+//	projects/<project>/<id>/**          its sidecar directory
+//	file-history/<id>/**  tasks/<id>/**  session-env/<id>/**
+//	todos/<id>-agent-*.json
+//
+// Nothing wider. A teleport also installs todos/<id>*.json that are not
+// "-agent-" files and the project's memory/, which migrate leaves where
+// they are; migrate also moves uploads/<id>, debug/<id>.txt,
+// security_warnings_state_<id>.json and old-style
+// projects/<project>/agent-*.jsonl, which a teleport never installs, so
+// no record can exist for them.
+//
+// This is deliberately not ffAllowed, which answers another question
+// (may this entry be fast-forwarded) by looking for the id anywhere in
+// the path.
+func movedWithSession(rel string, id session.ID) bool {
+	sid := string(id)
+	if sid == "" {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	switch parts[0] {
+	case "projects":
+		if len(parts) == 3 && parts[2] == sid+".jsonl" {
+			return true
+		}
+		return len(parts) >= 3 && parts[2] == sid
+	case "file-history", "tasks", "session-env":
+		return len(parts) >= 2 && parts[1] == sid
+	case "todos":
+		return len(parts) == 2 && strings.HasPrefix(parts[1], sid+"-agent-") && strings.HasSuffix(parts[1], ".json")
+	}
+	return false
+}
+
 // installedAt is where e was installed before the move, when e can be a
 // moved file of session id at all: a session entry under To, on a path
 // that carries the session id, with nothing left at the same path under
@@ -726,7 +766,7 @@ func (mv *Moved) installedAt(e Entry, dst string, id session.ID) (string, bool) 
 		return "", false
 	}
 	rel, err := filepath.Rel(mv.To, dst)
-	if err != nil || !ffAllowed(rel, id) {
+	if err != nil || !movedWithSession(rel, id) {
 		return "", false
 	}
 	from := filepath.Join(mv.From, rel)

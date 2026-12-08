@@ -140,9 +140,10 @@ func Build(ctx context.Context, jobID string, id session.ID, srcHost, dstHost st
 // ffAllowed reports whether rel belongs to session id: rel contains a
 // "/<id>." or "/<id>/" segment (covering the transcript "<id>.jsonl", the
 // "<id>/" sidecar directory used by projects/<munged>/<id>/**,
-// file-history/<id>/**, tasks/<id>/**, session-env/<id>/**, and
-// "todos/<id>*.json"), or rel IS the sidecar directory itself ("<id>" with
-// nothing after it). This is keyed off the session id, not a projects/-prefix
+// file-history/<id>/**, tasks/<id>/**, session-env/<id>/**), or rel IS
+// the sidecar directory itself ("<id>" with nothing after it). It does NOT
+// cover "todos/<id>-agent-*.json": the id is followed by "-" there, so
+// todo files are never fast-forwarded. This is keyed off the session id, not a projects/-prefix
 // heuristic, so it does not false-positive on another session's file that
 // merely lives alongside it in the same project directory.
 func ffAllowed(rel string, id session.ID) bool {
