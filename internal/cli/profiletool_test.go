@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/version"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
@@ -171,8 +173,8 @@ func TestDoctorReportsWhereProfilesComeFrom(t *testing.T) {
 			t.Errorf("doctor lacks %q:\n%s", w, out)
 		}
 	}
-	if strings.Contains(out, "WARNING") {
-		t.Errorf("nothing was wrong:\n%s", out)
+	if strings.Contains(out, "warn  ") || strings.Contains(stderr, "warning:") {
+		t.Errorf("nothing was wrong:\n%s%s", out, stderr)
 	}
 
 	for name, body := range map[string]string{
@@ -185,8 +187,13 @@ func TestDoctorReportsWhereProfilesComeFrom(t *testing.T) {
 			if code != ExitOK {
 				t.Fatalf("a claude-profile that cannot be asked must not fail doctor: exit %d\n%s%s", code, out, stderr)
 			}
-			if strings.Count(out, "WARNING") != 1 || !strings.Contains(out, "ok    profile source     WARNING: ") {
-				t.Errorf("want exactly one warning, on the profile source row:\n%s", out)
+			// A row of its own status: not "ok", and not a failure.
+			if strings.Count(out, "\nwarn  ") != 1 || !strings.Contains(out, "warn  profile source     ") || strings.Contains(out, "ok    profile source") {
+				t.Errorf("want exactly one warn row, the profile source:\n%s", out)
+			}
+			// doctor shows it in the row: not a second time on stderr.
+			if strings.Contains(stderr, "warning:") {
+				t.Errorf("doctor repeated the row on stderr: %s", stderr)
 			}
 			// The naming pattern: the hidden profile is back, the extra one gone.
 			if !strings.Contains(out, "3 config dirs: default, old, work") {
@@ -199,5 +206,75 @@ func TestDoctorReportsWhereProfilesComeFrom(t *testing.T) {
 	code, out, stderr = run(t, base, "doctor")
 	if code != ExitOK || strings.Contains(out, "profile source") || !strings.Contains(out, "3 config dirs: default, old, work") {
 		t.Errorf("without claude-profile: exit %d\n%s%s", code, out, stderr)
+	}
+}
+
+// A claude-profile that is installed and cannot be asked is said once by
+// whichever command first needs the list: list and inspect, which never
+// say hello to an endpoint, as much as a teleport. The command still
+// works, from the naming pattern.
+func TestListAndInspectWarnOnceWhenClaudeProfileCannotBeAsked(t *testing.T) {
+	_, _, _, env, _ := profileToolHome(t)
+	bad, calls := fakeProfileTool(t, "echo 'claude-profile: config.json: profiles: bad' >&2\nexit 2")
+	env = append(env[:len(env)-1:len(env)-1], bad)
+
+	for _, args := range [][]string{{"list"}, {"inspect", "cccccccc"}} {
+		os.Remove(calls)
+		code, out, stderr := run(t, env, args...)
+		if code != ExitOK {
+			t.Fatalf("%v: exit %d\n%s%s", args, code, out, stderr)
+		}
+		if n := strings.Count(stderr, "warning: "); n != 1 || !strings.Contains(stderr, "exit 2") || !strings.Contains(stderr, "profiles: bad") {
+			t.Errorf("%v: want one warning naming the failure, got %d:\n%s", args, n, stderr)
+		}
+		// The naming pattern: the profile claude-profile would hide is back.
+		if !strings.Contains(out, "cccccccc") {
+			t.Errorf("%v: the naming pattern's profiles must be used:\n%s", args, out)
+		}
+		if raw, _ := os.ReadFile(calls); strings.Count(string(raw), "call") != 1 {
+			t.Errorf("%v started claude-profile %d times, want once", args, strings.Count(string(raw), "call"))
+		}
+	}
+	// A command that needs no list says nothing.
+	if code, _, stderr := run(t, env, "version"); code != ExitOK || strings.Contains(stderr, "warning") {
+		t.Errorf("version: exit %d %s", code, stderr)
+	}
+}
+
+// The helper on the other machine says the same line on its stderr — the
+// driver logs every such line as "remote HOST: …" — and hello carries it,
+// so that `doctor HOST` has a row for it.
+func TestTheRemoteHelperReportsItsClaudeProfile(t *testing.T) {
+	remoteEnv, _ := testEnv(t)
+	bad, _ := fakeProfileTool(t, "echo 'claude-profile: config.json: profiles: bad' >&2\nexit 2")
+	remoteEnv = append(remoteEnv, bad)
+
+	stdin := strings.NewReader(fmt.Sprintf(`{"id":1,"op":"hello","args":{"version":"dev","protocol":%d}}`, version.Protocol) + "\n")
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"remote", "serve"}, stdin, &stdout, &stderr, remoteEnv); code != ExitOK {
+		t.Fatalf("exit %d, stderr %s", code, stderr.String())
+	}
+	if n := strings.Count(stderr.String(), "warning: "); n != 1 || !strings.Contains(stderr.String(), "exit 2") {
+		t.Errorf("the helper's stderr must carry the warning once, got %d: %q", n, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"profiles_warning":"`) {
+		t.Errorf("hello must carry the warning: %s", stdout.String())
+	}
+
+	claudeDir := harness.Build(t)
+	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	target, opts, localHome := remoteHost(t, remoteEnv)
+	cfg := filepath.Join(localHome, ".claude")
+	os.MkdirAll(filepath.Join(cfg, "projects"), 0o700)
+	localEnv := []string{"HOME=" + localHome, "USER=alice", "CLAUDE_CONFIG_DIR=" + cfg, "PATH=" + os.Getenv("PATH"), "SSH_AUTH_SOCK=/nonexistent/agent.sock"}
+	code, out, errOut := run(t, localEnv, append([]string{"doctor", target}, opts...)...)
+	if code != ExitOK {
+		t.Fatalf("a remote claude-profile that cannot be asked must not fail doctor: exit %d\n%s%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "warn  remote profile source") || !strings.Contains(out, "exit 2") {
+		t.Errorf("doctor HOST lacks the remote profile source row:\n%s", out)
+	}
+	if !strings.Contains(errOut, ": warning: ") || !strings.Contains(errOut, "remote ") {
+		t.Errorf("the driver must relay the helper's warning as \"remote HOST: warning: …\":\n%s", errOut)
 	}
 }
