@@ -2,16 +2,47 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/mithro/go-claude-teleport/internal/placeholder"
+	"github.com/mithro/go-claude-teleport/internal/session"
 )
+
+// placeholderEnv is the environment of the claude the placeholder starts.
+//
+// Without --config-dir it is the pane's own, untouched. With it, the
+// session lives in that config dir, and the claude has to be told: a
+// pane's shell knows nothing about profiles, so CLAUDE_CONFIG_DIR is set
+// to it — or REMOVED when it is $HOME/.claude, because Claude Code moves
+// its global config inside the directory whenever the variable is present
+// at all, even with the default value (see session.NewPaths).
+//
+// A `claude` that is really claude-profile's launcher picks the profile
+// from the session id and sets the variable itself; it is given the same
+// answer here, so the two agree.
+func placeholderEnv(env []string, p session.Paths, explicit bool) []string {
+	if !explicit {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+			out = append(out, kv)
+		}
+	}
+	if filepath.Clean(p.ConfigDir) != session.DefaultConfigDir(p.Home) {
+		out = append(out, "CLAUDE_CONFIG_DIR="+p.ConfigDir)
+	}
+	return out
+}
 
 func (a *app) placeholderCmd() *cobra.Command {
 	var o placeholder.Options
 	cmd := &cobra.Command{
-		Use:   "placeholder --resume <sid> [--saved-output F] [--now] [--teleported-to HOST] [--teleported-at TS]",
+		Use:   "placeholder --resume <sid> [--config-dir DIR] [--saved-output F] [--now] [--teleported-to HOST] [--teleported-at TS]",
 		Short: "confirm, then resume a specific Claude session (typed into a pane by a teleport)",
 		Long: `Shows which conversation the pane held (project, branch, title, last
 active) and waits for Enter before exec'ing "claude --resume <sid>" from the
@@ -21,6 +52,10 @@ not a terminal the resume happens immediately.
 --saved-output prints a pane capture above the banner so the pane looks as
 it did before; --now skips the wait; --teleported-to/--teleported-at say
 where the session went and warn that resuming here forks it.
+
+--config-dir names the Claude config dir (profile) the session lives in;
+it is exported as CLAUDE_CONFIG_DIR to the claude that is started, so the
+session is found whatever the pane's own environment says.
 
 The argv contains "--resume <uuid>", so go-tmux-saver's process resolver
 classifies the pane as a Claude pane and saves/restores it as such.`,
@@ -48,7 +83,7 @@ classifies the pane as a Claude pane and saves/restores it as such.`,
 			if err != nil {
 				return Exit(ExitFailed, "placeholder: `claude` not found on PATH: %v", err)
 			}
-			if err := execveFn(path, d.Argv, os.Environ()); err != nil {
+			if err := execveFn(path, d.Argv, placeholderEnv(os.Environ(), p, a.configDir != "")); err != nil {
 				return Exit(ExitFailed, "placeholder: exec %s: %v", path, err)
 			}
 			return nil // unreachable in production: exec replaced the process

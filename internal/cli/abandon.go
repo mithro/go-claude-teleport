@@ -88,6 +88,12 @@ func newAbandonCmd(a *app) *cobra.Command {
 				return exitErr(code)
 			}
 			defer closeFn()
+			// Root both endpoints at the job's config dirs, or the
+			// destination clean-up below would look for what this job
+			// installed in the destination's DEFAULT config dir.
+			if err := orchestrate.Bind(ctx, p.Options, src, dst); err != nil {
+				return fail(ExitFailed, "%v", err)
+			}
 
 			if deleteFiles {
 				// R-P3-23e: never delete files a live destination session
