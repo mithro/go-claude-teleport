@@ -120,7 +120,7 @@ claude-teleport inspect [<session>] [--host <host>] [--json]
 claude-teleport list [--host <host>] [--json]
 claude-teleport compare-config <host> [--session <session>]
 claude-teleport doctor [<host>]
-claude-teleport placeholder --resume <sid> [--config-dir DIR] [--saved-output F] [--now] [--teleported-to H] [--teleported-at TS]
+claude-teleport placeholder --resume <sid> [--config-dir DIR [--export-config-dir]] [--saved-output F] [--now] [--teleported-to H] [--teleported-at TS]
 claude-teleport version
 ```
 
@@ -241,20 +241,35 @@ the choice and the reason (`config SRC -> DST`):
 
 Everything then uses that directory: the installed files, the
 `.claude.json` project entry, the placeholder typed into the destination
-pane and the wait for the resumed Claude to register. The placeholder is
-always told the directory (`claude-teleport placeholder --resume <id>
---config-dir DIR`) and decides the `CLAUDE_CONFIG_DIR` of the Claude it
-starts, whatever the pane's own shell exports: set to a profile's
-directory, and *removed* for `~/.claude` — Claude Code keeps its global
-config in `~/.claude.json` only when the variable is absent. (If the
-destination's own login environment sets `CLAUDE_CONFIG_DIR` to
-`~/.claude`, its `.claude.json` lives inside the directory, and the
-placeholder is told to keep the variable: `--export-config-dir`.) For the
-`suspended` end state with go-tmux-saver's `claude-resume`, which takes no
-config dir, `~/.claude` is handled by typing it as `env -u
-CLAUDE_CONFIG_DIR claude-resume <id>`; a profile gets the placeholder.
-The same goes for the placeholder left in the source pane, and for
-`--from`, where the destination pane is on this machine.
+pane and the wait for the resumed Claude to register.
+
+The placeholder is always told the directory (`claude-teleport placeholder
+--resume <id> --config-dir DIR`) and decides the `CLAUDE_CONFIG_DIR` of the
+Claude it starts:
+
+- a profile: set to its directory, replacing whatever the pane's shell
+  exports;
+- `~/.claude`, and the pane's shell exports nothing or some other
+  directory: *removed* — Claude Code keeps its global config in
+  `~/.claude.json` only when the variable is absent;
+- `~/.claude`, and the pane's own shell already exports
+  `CLAUDE_CONFIG_DIR` naming that same directory: left exactly as it is.
+  Such a host keeps its `.claude.json` *inside* `~/.claude`, and removing
+  the variable would start Claude on a file it does not use;
+- `--export-config-dir` is added when the environment of the helper the
+  teleport talks to (a non-interactive ssh command, or this machine's own
+  for `--from`) sets `CLAUDE_CONFIG_DIR` to `~/.claude`: the project entry
+  was then merged into the `.claude.json` inside the directory, so the
+  variable is set for the started Claude whatever the pane exports.
+
+For the `suspended` end state with go-tmux-saver's `claude-resume`, which
+takes no config dir, `~/.claude` is handled by typing it as `env -u
+CLAUDE_CONFIG_DIR claude-resume <id>` (`env CLAUDE_CONFIG_DIR=DIR
+claude-resume <id>` in the last case above); a profile gets the
+placeholder. The same goes for the placeholder left in the source pane,
+and for `--from`, where the destination pane is on this machine. See the
+[known limitations](#caveats--known-limitations) for what this does not
+cover.
 
 Where `claude` on the destination is claude-profile's launcher, `~/.claude`
 is reserved for Claude Desktop and a session put there could never be
@@ -282,8 +297,12 @@ file in the new config dir is deleted when it is still, byte for byte,
 what the job installed at the same relative path in the old one. A file
 changed since, a file the job did not install, and the directories the
 move created are left; anything of the job's still at the old path is
-removed as usual. (After two moves, A to B to C, only what was installed
-into A is matched.)
+removed as usual. The destination does not take the move on trust: only
+the session's own files are matched (the transcript and its `<id>/`
+directories), only when nothing is left at the old path, and only from a
+directory that is one of its config dirs with no Claude running the
+session in it. (After two moves, A to B to C, only what was installed into
+A is matched.)
 
 `list`, `doctor`, `compare-config` and `status` know about profiles:
 `list` shows the sessions of every config dir with a PROFILE column
@@ -293,9 +312,14 @@ launcher, and `compare-config` compares the session's own config dir with
 the one a teleport would choose on the other machine, by the order above
 (`--dest-profile` / `--dest-config-dir`, else — with `--session` — where
 the session already is there, else the same-named profile, else the
-default). Its first line names both directories and the reason
-(`comparing SRC here with DST on HOST (why)`; on stderr with `--json`), and
-a choice a teleport would refuse is refused the same way.
+default). It says which two directories it compared and why on stderr
+(`comparing SRC here with DST on HOST (why)`); stdout is the table, or the
+JSON report, as before. A choice a teleport would refuse is refused the
+same way, with exit 3. In particular, against a host whose `claude` is
+claude-profile's launcher, `compare-config` from `~/.claude` (or from a
+profile the host does not have) now needs `--dest-profile NAME`: a
+teleport cannot put a session in that host's `~/.claude`, so there is
+nothing there to compare with.
 
 ### Path mapping
 
@@ -543,10 +567,29 @@ here with `--from <host>` to inspect it locally).
   bootstrapped helper lives in a cache directory). An installed
   `claude-teleport` from before profiles accepts `--config-dir` without
   acting on it, so the Claude it starts still follows the pane's own
-  `CLAUDE_CONFIG_DIR`; one without `--export-config-dir` (only typed when
-  the destination's environment sets `CLAUDE_CONFIG_DIR` to `~/.claude`)
-  stops with "unknown flag" in the pane and the start step fails. Install
-  the same version on both hosts.
+  `CLAUDE_CONFIG_DIR`; one that does not know a flag at all
+  (`--export-config-dir`) prints "unknown flag", which the start step
+  recognises: it fails at once and says the installed version is older.
+  Install the same version on both hosts.
+- **`CLAUDE_CONFIG_DIR=~/.claude` exported only in an interactive rc
+  file.** The helper does not see it, so the session's project entry
+  (trust, project-scoped MCP servers) is merged into `~/.claude.json`,
+  while the Claude started in the pane keeps the pane's variable and reads
+  `~/.claude/.claude.json`. Claude starts on that host's real
+  configuration, but without the carried-over project entry (its trust
+  prompt is answered when the source had accepted it). Export the variable
+  where a non-interactive ssh command sees it too and both agree.
+- **`claude-resume` through `env`.** For `~/.claude`, the suspended state
+  types `env -u CLAUDE_CONFIG_DIR claude-resume <id>` (or `env
+  CLAUDE_CONFIG_DIR=DIR ...`). An assignment prefix cannot be used: the
+  command is typed with every word quoted, there is no prefix form that
+  unsets a variable, and not every interactive shell has one. So:
+  `env` runs the `claude-resume` *executable* on the pane's `PATH`, not a
+  shell function or alias of that name; when go-tmux-saver later restores
+  the pane it types its own plain `claude-resume <id>`, and the pane's
+  environment decides again; and, unlike the placeholder, `env -u` cannot
+  look at the pane first, so on the host of the previous point
+  `claude-resume` is started without the variable.
 - **Profiles are found by directory name only.** `~/.claude` and every
   `~/.claude-NAME` holding a `.claude.json` or `.credentials.json` are
   searched; claude-profile's own `extra_profiles` / `ignore_profiles`

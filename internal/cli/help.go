@@ -20,7 +20,8 @@ Usage:
   claude-teleport list [--host <host>]      sessions here, or on <host> (running/suspended/idle)
   claude-teleport compare-config <host> [--session <session>]
   claude-teleport doctor [<host>]           local (and remote) prerequisites
-  claude-teleport placeholder --resume <sid> [--config-dir DIR] [--saved-output F] [--now] [--teleported-to H]
+  claude-teleport placeholder --resume <sid> [--config-dir DIR [--export-config-dir]]
+                              [--saved-output F] [--now] [--teleported-to H]
   claude-teleport version
 
 --teleport-to/--teleport-from are the canonical spellings; --to/--from are
