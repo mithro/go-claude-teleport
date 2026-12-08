@@ -436,7 +436,11 @@ claude-teleport abandon <sid>     # give up; --delete-destination-files removes 
 still running there (exit the session on the destination first); it never
 deletes memory files, and it deletes only manifest entries this specific
 job recorded as installed, re-verifying each file's hash first, so anything
-touched since is left alone.
+touched since is left alone — and listed, since it has to be moved away by
+hand before the session is teleported there again. Two kinds of file count
+as untouched although their bytes changed: a git index that still stages
+what the installed one did (any `git status` rewrites it), and the path
+files of a linked worktree that the job itself rewrote for the destination.
 
 The only existing file ever overwritten on the destination is an older copy
 of the *same* session's transcript when the incoming one extends it (a
@@ -524,9 +528,15 @@ here with `--from <host>` to inspect it locally).
   what this job placed there: the same content and the same permission
   bits (a `chmod` on the destination counts as a change there). A file
   the job did not put there is never replaced, and the record only
-  counts while the job is in progress — a new teleport of the same
-  session, after this one finished or was abandoned, meets such a file as
-  a collision. After a stop for a file that changed on both sides, move
+  counts for the teleport that wrote it, while that teleport is in
+  progress — a new teleport of the same session, after this one finished
+  or was abandoned, meets such a file as a collision. (The record is
+  closed when the job ends. If the destination never hears of that —
+  the job was abandoned while the destination was unreachable, the
+  driver's job directory was lost, or the session was later driven from
+  the other host — the record stays open, but each teleport has a name of
+  its own that the record carries, so a later one still cannot use it.)
+  After a stop for a file that changed on both sides, move
   the destination's copy out of the way and run `continue` again to take
   the source's version. Making the two identical also lets `continue`
   go on, but the file is then the destination's own: its later edits
@@ -535,21 +545,56 @@ here with `--from <host>` to inspect it locally).
   modification time, as a first install does; extended attributes and
   ACLs are not carried.
 
+  A replacement never opens a gap at the file's path. The newer copy is
+  made ready next to the file as `<file>.claude-teleport.new` and the two
+  names are exchanged in one step; what the exchange displaced is checked
+  again under that name and only then removed — if it turns out to have
+  been written to at the last moment, it is exchanged back and the
+  install stops, naming the file. Where the kernel or filesystem cannot
+  exchange two names (and outside Linux), the destination's copy is moved
+  to `<file>.claude-teleport.replaced` instead and the newer one is
+  placed only if the path is still empty; a file that appeared there in
+  the meantime is kept and the install stops. If the helper is killed in
+  the middle, one of those two copies stays next to the file. The next
+  `continue` removes it (or puts it back, if the file itself is missing),
+  and so does the end of the job, finished or abandoned. A file under one
+  of those names that is not a copy the job made is never touched, and
+  the replacement of its neighbour stops until it is moved away. The plan
+  of a teleport warns when the tree it is about to send contains a file
+  with one of those names: it travels like any other file.
+
+  When a `continue` replaced files it prints one warning: the updated
+  files arrived, but files **created** on the source after the transfer
+  was planned did not, so the tree on the destination may be inconsistent
+  (a replaced file can refer to one that is not there).
+
   This covers file content only. **A change committed on the source
   after the job installed the repository is not carried**: nothing inside
-  a `.git` directory is ever replaced (a moved branch ref would arrive
-  without the commits it names), and the list of files is the one made
-  at preflight, so files **created** on the source after the first
-  attempt — new commits' objects included — are not picked up. When the
-  source's repository itself changed (a commit, a moved ref, a
+  a git directory is ever replaced (a moved branch ref would arrive
+  without the commits it names) — a `.git` in any spelling of its case,
+  a submodule's, and a bare repository kept in the working tree, which is
+  recognised by its `HEAD`, `objects` and `refs` — and the list of files
+  is the one made at preflight, so files **created** on the source after
+  the first attempt — new commits' objects included — are not picked up.
+  When the source's repository itself changed (a commit, a moved ref, a
   configuration change), `continue` stops at install and says so; the
   destination's repository and working tree stay as the job installed
   them. Abandon the job together with what it installed (`claude-teleport
   abandon <sid> --delete-destination-files`) and teleport again.
-  Git's index file is the one file there that never stops a `continue` —
+  That abandon deletes what is still as the job left it. This includes
+  an index that git merely refreshed (`git status`) and the two path
+  files of a linked worktree that the job itself rewrote for the
+  destination. **Whatever was changed or added on the destination since
+  is kept** — an edited file, a new one, an index with something staged
+  in it, commits made there — and `abandon` lists the installed files it
+  did not delete. Those have to be moved away by hand before the session
+  is teleported there again: the next teleport refuses a destination
+  directory that still exists, naming what it found.
+  A git index file is the one file there that never stops a `continue` —
   any `git status` rewrites it on either machine — and once installed it
   is always the destination's, so changes staged on the source after a
-  failed attempt do not reach the destination's index.
+  failed attempt do not reach the destination's index. That holds for
+  every index: the checkout's, a linked worktree's and a submodule's.
 - **A pane that exports another `CLAUDE_CONFIG_DIR`.** The placeholder
   typed into the destination pane names the config dir only for a
   profile. For `~/.claude` it relies on the pane's shell not exporting
