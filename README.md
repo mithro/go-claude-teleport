@@ -506,9 +506,9 @@ here with `--from <host>` to inspect it locally).
   it once on the destination (`claude` in that directory) and re-run
   `claude-teleport continue <session>`.
 - **Repository files that changed between attempts, on `continue`.** For
-  a regular file under the repository that this job already installed,
-  what `continue` does depends on which side changed it since (the
-  source's files are read again when its Claude is in a tmux pane):
+  a regular working-tree file of the repository that this job already
+  installed, what `continue` does depends on which side changed it since
+  (the source's files are read again when its Claude is in a tmux pane):
 
   | source's copy | destination's copy | `continue` |
   |---|---|---|
@@ -516,19 +516,40 @@ here with `--from <host>` to inspect it locally).
   | unchanged | changed (edited by hand) | left alone: the destination's version stands, and it is not compared again |
   | unchanged | gone | installed again |
   | changed | as installed | the newer copy is sent and replaces it — nothing is lost, the replaced content came from the source |
-  | changed | changed | stops at install, names the file and says both changed; neither version is overwritten |
+  | changed | changed | stops at install and names the file; neither version is overwritten |
   | changed | gone | the newer copy is installed |
+  | deleted | any | stops at capture and names the file: a job in progress cannot carry a deletion |
 
   "As installed" is judged on the destination, from its own record of
-  what this job placed there and the file's current content; a file the
-  job did not put there is never replaced. After a stop for a file that
-  changed on both sides, move the destination's copy out of the way (or
-  make the two identical) and run `continue` again. Git's index file is
-  the exception — any `git status` rewrites it on either machine — and
-  once installed it is always the destination's, so changes staged on the
-  source after a failed attempt do not reach the destination's index.
-  Files **created** on the source after the first attempt are not picked
-  up by `continue`: the list of files is the one made at preflight.
+  what this job placed there: the same content and the same permission
+  bits (a `chmod` on the destination counts as a change there). A file
+  the job did not put there is never replaced, and the record only
+  counts while the job is in progress — a new teleport of the same
+  session, after this one finished or was abandoned, meets such a file as
+  a collision. After a stop for a file that changed on both sides, move
+  the destination's copy out of the way and run `continue` again to take
+  the source's version. Making the two identical also lets `continue`
+  go on, but the file is then the destination's own: its later edits
+  there are left alone, and a later change on the source stops again.
+  A replacement installs the source's content, permission bits and
+  modification time, as a first install does; extended attributes and
+  ACLs are not carried.
+
+  This covers file content only. **A change committed on the source
+  after the job installed the repository is not carried**: nothing inside
+  a `.git` directory is ever replaced (a moved branch ref would arrive
+  without the commits it names), and the list of files is the one made
+  at preflight, so files **created** on the source after the first
+  attempt — new commits' objects included — are not picked up. When the
+  source's repository itself changed (a commit, a moved ref, a
+  configuration change), `continue` stops at install and says so; the
+  destination's repository and working tree stay as the job installed
+  them. Abandon the job together with what it installed (`claude-teleport
+  abandon <sid> --delete-destination-files`) and teleport again.
+  Git's index file is the one file there that never stops a `continue` —
+  any `git status` rewrites it on either machine — and once installed it
+  is always the destination's, so changes staged on the source after a
+  failed attempt do not reach the destination's index.
 - **A pane that exports another `CLAUDE_CONFIG_DIR`.** The placeholder
   typed into the destination pane names the config dir only for a
   profile. For `~/.claude` it relies on the pane's shell not exporting
