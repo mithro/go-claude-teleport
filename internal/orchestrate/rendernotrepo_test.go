@@ -111,7 +111,7 @@ func TestRenderRepoModesKeepTheirCaveats(t *testing.T) {
 	var b bytes.Buffer
 	p.Render(&b)
 	out := b.String()
-	if !strings.Contains(out, "submodule gitlinks transfer stale") {
+	if !strings.Contains(out, "submodules travel as files with the rest of the repository") {
 		t.Errorf("fresh-main lost its existing caveats:\n%s", out)
 	}
 	if strings.Contains(out, "--exclude is the only filter") {

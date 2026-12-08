@@ -51,7 +51,10 @@ var (
 	// timed out) rather than waited for. An abandoned status keeps its
 	// place among the otherWorktreeParallel until it really finishes, so
 	// no more than that many ever run; otherWorktreesTimeout is what then
-	// bounds the whole listing, however many worktrees there are.
+	// bounds the whole listing, however many worktrees there are. The
+	// consequence: once otherWorktreeParallel statuses hang, they hold
+	// every slot, and the worktrees queued behind them are never started —
+	// they are reported "not inspected" when the overall budget ends.
 	otherWorktreeParallel = 4
 	otherWorktreeTimeout  = 10 * time.Second
 	otherWorktreesTimeout = 30 * time.Second

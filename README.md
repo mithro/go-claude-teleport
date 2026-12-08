@@ -330,7 +330,10 @@ Git
   shows an untracked directory as one. A detached worktree has no branch:
   its commits arrive with the repository but nothing names them. A
   worktree whose status cannot be read, or is not read within 10 seconds,
-  is still listed, as one whose uncommitted changes are unknown.
+  is still listed, as one whose uncommitted changes are unknown. Four are
+  inspected at a time and the whole listing is given 30 seconds; a
+  worktree still waiting or unfinished then is listed as not inspected,
+  with the same warning that its uncommitted changes are unknown.
 - the gitignored, untracked files of the main checkout and the session's
   worktree are counted and sized, with the largest paths named, so the
   cost of `--include-ignored` is visible before choosing. The other
@@ -469,8 +472,12 @@ here with `--from <host>` to inspect it locally).
   transfer their branches travel with the repository, their checkouts do
   not; in existing-main mode only the session's own commits travel. The
   plan lists them and flags uncommitted changes, but does not refuse.
-- **Submodule gitlinks transfer stale.** The gitlink (commit pointer)
-  moves; submodule working trees are not synced.
+- **Submodule gitlinks transfer stale in existing-main mode.** When the
+  repository already exists on the destination, the gitlink (commit
+  pointer) moves and submodule working trees are not synced. In a
+  fresh-main transfer submodules travel as files with the rest of the
+  repository and arrive as they are on the source; nothing is initialised
+  or updated on the destination.
 - **The `relativeworktrees` git extension is unsupported** and fails loudly
   at the git-attach step rather than silently mishandling the worktree.
 - **`.git/info/exclude`-only cleanliness is not verified** — a working tree

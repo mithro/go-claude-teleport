@@ -81,6 +81,14 @@ func TestRenderCaveatsRepoPlanAlways(t *testing.T) {
 				t.Errorf("mode %s: render lacks %q:\n%s", mode, want, out)
 			}
 		}
+		// The submodule note says what is true of the mode: "not synced"
+		// only where the repository already exists on the destination. In
+		// fresh-main the working trees travel as files and arrive clean.
+		stale := strings.Contains(out, "submodule gitlinks transfer stale in existing-main mode: the gitlink moves, submodule working trees are not synced")
+		asFiles := strings.Contains(out, "submodules travel as files with the rest of the repository and arrive as they are on the source")
+		if stale != (mode == gitx.ModeExistingMain) || asFiles != (mode == gitx.ModeFreshMain) {
+			t.Errorf("mode %s: submodule note stale=%v asFiles=%v:\n%s", mode, stale, asFiles, out)
+		}
 	}
 }
 

@@ -382,7 +382,8 @@ func (p *Plan) renderGitDirty(w io.Writer) int {
 // submodule caveat cannot be conditioned on "the repo actually has
 // submodules" without adding a new wire field. Per the ruling, it is
 // instead rendered unconditionally for every repo plan, alongside the two
-// other notes that always apply to repo plans.
+// other notes that always apply to repo plans. Its WORDING depends on the
+// mode: "working trees are not synced" is true of existing-main only.
 func (p *Plan) renderGitCaveats(w io.Writer, dirtyCount int) {
 	g := p.Git
 	var notes []string
@@ -410,8 +411,18 @@ func (p *Plan) renderGitCaveats(w io.Writer, dirtyCount int) {
 	if g.Mode == gitx.ModeExistingMain && p.Options.IncludeIgnored {
 		notes = append(notes, "--include-ignored is inert in existing-main mode: gitignored destination content is preserved as-is, and ignored source files are not force-sent")
 	}
+	// What becomes of submodules depends on the mode. Fresh-main copies
+	// the repository as files, submodule working trees and .git/modules
+	// included, so they arrive as they are on the source. Existing-main
+	// moves commits and the session's dirty files only: the gitlink (the
+	// commit a submodule should be at) arrives, its working tree does not
+	// follow.
+	submodules := "submodules travel as files with the rest of the repository and arrive as they are on the source; nothing is initialised or updated on the destination"
+	if g.Mode == gitx.ModeExistingMain {
+		submodules = "submodule gitlinks transfer stale in existing-main mode: the gitlink moves, submodule working trees are not synced"
+	}
 	notes = append(notes,
-		"submodule gitlinks transfer stale: submodule working trees are not synced",
+		submodules,
 		"the relativeworktrees git extension is unsupported and fails loudly at attach; cleanliness enforced only via .git/info/exclude is not verified",
 	)
 	fmt.Fprintln(w, "  Caveats")
