@@ -51,7 +51,9 @@ type Endpoint interface {
 	//     part-way and its Close reports ErrStreamAbandoned.
 	//   - "recv:<n>": the caller writes the data and Close reports whether
 	//     the host took it all. Nothing comes back: Read only waits for the
-	//     host to finish and then reports EOF or the host's error.
+	//     host to finish and then returns no data and an error, which is
+	//     io.EOF or, from some implementations, the host's failure. Close
+	//     is what says how the host did, not Read.
 	OpenStream(ctx context.Context, kind StreamKind, jobID, streamID string) (io.ReadWriteCloser, error)
 	Install(ctx context.Context, m *transfer.Manifest, jobID string) (*transfer.InstallReport, error)
 	GitAttach(ctx context.Context, plan *gitx.Plan, jobID string) error
