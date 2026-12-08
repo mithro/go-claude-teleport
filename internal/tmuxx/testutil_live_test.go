@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/testsock"
 )
 
@@ -36,8 +37,12 @@ func TestStartTestServerUnderALongTmpdirAndALongTestName(t *testing.T) {
 		if len(sock) > testsock.MaxPath || filepath.Dir(sock) != dir {
 			t.Fatalf("socket %s (%d bytes) in %s", sock, len(sock), dir)
 		}
-		if got := os.Getenv("TMUX_TMPDIR"); got != dir {
-			t.Errorf("TMUX_TMPDIR = %q, want the private socket directory %q", got, dir)
+		// The layout is tmux's own: found through $TMUX_TMPDIR, as -L would.
+		if got := SocketDir(os.Getenv("TMUX_TMPDIR"), os.Getuid()); got != dir {
+			t.Errorf("SocketDir($TMUX_TMPDIR=%q) = %q, want the private socket directory %q", os.Getenv("TMUX_TMPDIR"), got, dir)
+		}
+		if os.Getenv("TMUX") != "" || os.Getenv("TMUX_PANE") != "" {
+			t.Errorf("TMUX=%q TMUX_PANE=%q during the test", os.Getenv("TMUX"), os.Getenv("TMUX_PANE"))
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -54,15 +59,26 @@ func TestStartTestServerUnderALongTmpdirAndALongTestName(t *testing.T) {
 		if server, err = strconv.Atoi(f[0]); err != nil || len(f) != 2 || f[1] != sock {
 			t.Fatalf("the server answering on %s says it is %q (%v)", sock, lines[0], err)
 		}
+		// What every pane inherits: nothing of the tmux the tests were
+		// started from.
+		global, err := tr.Run(ctx, "show-environment -g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range global {
+			if strings.HasPrefix(kv, "TMUX=") || strings.HasPrefix(kv, "TMUX_PANE=") {
+				t.Errorf("the test server's global environment has %q", kv)
+			}
+		}
 	})
 	if t.Failed() || t.Skipped() || server == 0 {
 		return
 	}
 
-	if processExists(server) {
+	if st, err := procx.ProcState("/proc", server); err == nil && st != 'Z' {
 		t.Errorf("the test tmux server (pid %d) outlived its test", server)
 	}
-	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Dir(dir)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the socket directory %s outlived its test: %v", dir, err)
 	}
 	if _, err := DialControl(context.Background(), sock); !errors.Is(err, ErrNoServer) {

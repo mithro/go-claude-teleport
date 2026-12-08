@@ -17,6 +17,7 @@ import (
 
 	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -54,7 +55,7 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testsock.Main(m)) // the developer's tmux servers stay out of reach
 }
 
 // fakeClaude stands in for Claude Code in the pane. Three behaviours

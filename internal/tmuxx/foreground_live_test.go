@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/procx"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 )
 
 // TestMain turns this test binary into the freezer helper or a "freeze
@@ -43,7 +44,7 @@ func TestMain(m *testing.M) {
 			select {}
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testsock.Main(m)) // the developer's tmux servers stay out of reach
 }
 
 // TestFreezerRestoresPaneForeground is R-P3-F1 end to end,
