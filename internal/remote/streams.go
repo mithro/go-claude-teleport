@@ -129,13 +129,12 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		// with it) never got to remove the file it was sending from. Any
 		// such file here is taken to be stale and removed. That relies on
 		// a job having one send at a time, which is how the pump runs
-		// them (one stream per attempt of the transfer step): a second send of the same job running alongside this one would
-		// have its temporary file removed from under it.
-		if stale, err := filepath.Glob(filepath.Join(jobDir, "rewrite-*.tmp")); err == nil {
-			for _, f := range stale {
-				os.Remove(f)
-			}
-		}
+		// them (one stream per attempt of the transfer step). A second
+		// send of the same job running alongside this one would not be
+		// broken by it: it keeps sending through the handle it has open
+		// on its unlinked file, and its own deferred remove then finds
+		// nothing. But a file still in use would no longer be stale.
+		removeStaleRewriteFiles(jobDir)
 		v, err := l.planView(jobID)
 		if err != nil {
 			return err
@@ -184,6 +183,23 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		return copyFileTo(filepath.Join(jobDir, "log.txt"), w)
 	}
 	return &Error{Code: "usage", Message: fmt.Sprintf("unsupported stream %s %s", kind, streamID)}
+}
+
+// removeStaleRewriteFiles removes the rewrite-*.tmp files (transfer's
+// sendFile makes them) left in dir. It reads the directory itself, not a
+// glob of its path: a data directory whose path has [, * or ? in it would
+// be read as a pattern and match nothing.
+func removeStaleRewriteFiles(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.Type().IsRegular() && strings.HasPrefix(name, "rewrite-") && strings.HasSuffix(name, ".tmp") {
+			os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 // dropIDs removes drop from ids (small lists; order preserved).
