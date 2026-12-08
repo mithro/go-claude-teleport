@@ -108,7 +108,9 @@ func TestLocalDeleteInstalledFollowsAMovedSession(t *testing.T) {
 		t.Fatal("the refused and move-less calls must not have removed anything")
 	}
 
-	deleted, err := l.DeleteInstalled(ctx, now, ids, moved)
+	// The real one goes over the wire, as abandon's does: the move is an
+	// argument of the delete-installed op.
+	deleted, err := pipeClient(t, l).DeleteInstalled(ctx, now, ids, moved)
 	if err != nil {
 		t.Fatal(err)
 	}

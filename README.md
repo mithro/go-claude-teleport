@@ -120,7 +120,7 @@ claude-teleport inspect [<session>] [--host <host>] [--json]
 claude-teleport list [--host <host>] [--json]
 claude-teleport compare-config <host> [--session <session>]
 claude-teleport doctor [<host>]
-claude-teleport placeholder --resume <sid> [--saved-output F] [--now] [--teleported-to H] [--teleported-at TS]
+claude-teleport placeholder --resume <sid> [--config-dir DIR] [--saved-output F] [--now] [--teleported-to H] [--teleported-at TS]
 claude-teleport version
 ```
 
