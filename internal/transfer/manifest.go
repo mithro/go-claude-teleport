@@ -118,6 +118,14 @@ func Build(ctx context.Context, jobID string, id session.ID, srcHost, dstHost st
 		e.FFAllowed = f.Category == session.CatSession && ffAllowed(f.Rel, id)
 		if e.IsRegular() {
 			sum, n, err := hashEntry(e.Src, f.Rewrite, pm)
+			if errors.Is(err, os.ErrNotExist) {
+				// The list of files is made once, when the transfer is
+				// planned; the manifest is built from it again on every
+				// `continue`. A file that has gone since is the source
+				// having changed under the job, and the bare "no such
+				// file" this used to be did not say so.
+				return nil, fmt.Errorf("manifest: %s no longer exists on the source: it was there when the transfer was planned and has been deleted or renamed since. A job in progress cannot carry that; put the file back, or abandon the job and teleport again", e.Src)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("manifest: hash %s: %w", e.Src, err)
 			}
