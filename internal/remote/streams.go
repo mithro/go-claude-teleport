@@ -126,8 +126,11 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		// would otherwise fall back to os.TempDir() for.
 		m.TmpDir = jobDir
 		// A send that was killed (SIGKILL, a lost link taking the helper
-		// with it) never got to remove the file it was sending from. One
-		// job has one send at a time, so any such file here is stale.
+		// with it) never got to remove the file it was sending from. Any
+		// such file here is taken to be stale and removed. That relies on
+		// a job having one send at a time, which is how the pump runs
+		// them (one stream per attempt of the transfer step): a second send of the same job running alongside this one would
+		// have its temporary file removed from under it.
 		if stale, err := filepath.Glob(filepath.Join(jobDir, "rewrite-*.tmp")); err == nil {
 			for _, f := range stale {
 				os.Remove(f)
