@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -51,7 +52,9 @@ var profileToolOff string
 // on: it finds claude-profile the way Hello does (HostInfo.HasClaudeProfile)
 // and asks it, once, when a list of profiles is first needed. env is the
 // process's environment (internal/cli reads it; this package does not).
-func ProfileSource(home string, env []string) *session.ProfileSource {
+// Cancelling ctx stops a claude-profile that is being waited for at once:
+// an interrupted command does not sit out the tool's time.
+func ProfileSource(ctx context.Context, home string, env []string) *session.ProfileSource {
 	return session.NewProfileSource(func() session.ProfileListing {
 		if profileToolOff != "" {
 			return session.ProfileListing{}
@@ -60,7 +63,7 @@ func ProfileSource(home string, env []string) *session.ProfileSource {
 		if !ok {
 			return session.ProfileListing{}
 		}
-		return ListProfiles(context.Background(), tool, home, env)
+		return ListProfiles(ctx, tool, home, env)
 	})
 }
 
@@ -76,8 +79,9 @@ func ProfileSource(home string, env []string) *session.ProfileSource {
 // The command only reads. It gets no stdin, a minimal environment
 // (profileToolEnv) and the home directory as its working directory. It
 // runs in a session and process group of its own, and when its time is up
-// the whole group is killed: a child the tool started does not outlive
-// the question.
+// or ctx is cancelled the whole group is killed: a child the tool started
+// does not outlive the question. Should this process die first, the tool
+// is killed with it (dieWithParent; Linux).
 //
 // The list is checked against the disk before it is believed
 // (session.VetProfileList): it decides where session files may be written.
@@ -88,6 +92,7 @@ func ListProfiles(ctx context.Context, tool, home string, env []string) session.
 			tool, fmt.Sprintf(format, a...))
 		return out
 	}
+	asked := ctx
 	ctx, cancel := context.WithTimeout(ctx, profileListTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, "list", "--json")
@@ -106,6 +111,13 @@ func ListProfiles(ctx context.Context, tool, home string, env []string) session.
 	stdout.max, stderr.max = profileListMaxOutput, 4096
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// A session of its own also means a Ctrl-C at the terminal does not
+	// reach the tool. The parent-death signal is tied to the THREAD that
+	// started the child, so this goroutine keeps its thread until the
+	// tool has been waited for.
+	dieWithParent(cmd.SysProcAttr)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	cmd.Cancel = func() error {
 		// The group, not the process: the tool is its leader (Setsid), and
 		// it has not been waited for yet, so the id cannot be anyone else's.
@@ -117,6 +129,8 @@ func ListProfiles(ctx context.Context, tool, home string, env []string) session.
 	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {
+	case asked.Err() != nil:
+		return unusable("was interrupted")
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return unusable("did not finish in %s", profileListTimeout)
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:

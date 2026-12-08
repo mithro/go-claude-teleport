@@ -16,29 +16,30 @@ import (
 // validate applies the cross-flag rules below; teleportOptions (teleport.go,
 // Task 21) turns a validated set into orchestrate.Options.
 type teleportFlags struct {
-	To, From       string
-	Via            []string
-	SSHOptions     []string // -o KEY=VALUE
-	DestPath       string
-	DestProfile    string
-	DestConfigDir  string
-	Maps           []string
-	State          string
-	AllowDrift     bool
-	Force          bool
-	TmuxSocket     string
-	TmuxSession    string
-	NoTmux         bool
-	NoBootstrap    bool
-	Excludes       []string
-	IncludeIgnored bool
-	DryRun         bool
-	ExitTimeout    time.Duration
-	StartTimeout   time.Duration
-	LogFile        string
-	JSON           bool
-	Verbose        bool
-	Quiet          bool
+	To, From        string
+	Via             []string
+	SSHOptions      []string // -o KEY=VALUE
+	DestPath        string
+	DestProfile     string
+	DestConfigDir   string
+	SourceConfigDir string
+	Maps            []string
+	State           string
+	AllowDrift      bool
+	Force           bool
+	TmuxSocket      string
+	TmuxSession     string
+	NoTmux          bool
+	NoBootstrap     bool
+	Excludes        []string
+	IncludeIgnored  bool
+	DryRun          bool
+	ExitTimeout     time.Duration
+	StartTimeout    time.Duration
+	LogFile         string
+	JSON            bool
+	Verbose         bool
+	Quiet           bool
 }
 
 var validStates = map[string]bool{"auto": true, "running": true, "suspended": true, "idle": true}
@@ -71,6 +72,12 @@ func (f *teleportFlags) validate(args []string, bare bool) error {
 	}
 	if f.DestConfigDir != "" && !filepath.IsAbs(f.DestConfigDir) {
 		return Exit(ExitUsage, "--dest-config-dir %q must be absolute", f.DestConfigDir)
+	}
+	if f.SourceConfigDir != "" && f.From == "" {
+		return Exit(ExitUsage, "--source-config-dir is for --from (the source is then the other machine); with --to the source is this machine: use --config-dir")
+	}
+	if f.SourceConfigDir != "" && !filepath.IsAbs(f.SourceConfigDir) {
+		return Exit(ExitUsage, "--source-config-dir %q must be absolute", f.SourceConfigDir)
 	}
 	if len(args) > 2 {
 		return Exit(ExitUsage, "too many arguments: expected [<session>] or <tmux-session> <window>")
@@ -133,6 +140,7 @@ func (a *app) rootCmd() *cobra.Command {
 	f.StringArrayVarP(&tf.SSHOptions, "option", "o", nil, "ssh option KEY=VALUE")
 	f.StringVar(&tf.DestPath, "dest-path", "", "destination cwd")
 	f.StringVar(&tf.DestProfile, "dest-profile", "", "destination profile, as claude-profile names it there (~/.claude-NAME or one of its extra_profiles; \"default\" is ~/.claude)")
+	f.StringVar(&tf.SourceConfigDir, "source-config-dir", "", "with --from: the Claude config dir on the source host the session is in (an existing one there; reaches one claude-profile hides)")
 	f.StringVar(&tf.DestConfigDir, "dest-config-dir", "", "destination Claude config dir (an existing one; also reaches a profile claude-profile hides, unless claude there is claude-profile)")
 	f.StringArrayVar(&tf.Maps, "map", nil, "path prefix rewrite SRC=DST")
 	f.StringVar(&tf.State, "state", "auto", "destination end state")
@@ -196,6 +204,12 @@ func (a *app) resolveSession(args []string) (*session.Session, error) {
 	sel, err := session.ParseSelector(args, a.selectorEnv())
 	if err != nil {
 		return nil, Exit(ExitUsage, "%v", err)
+	}
+	// Asked from inside the session itself (CLAUDE_CODE_SESSION_ID, the
+	// pane): it is in this process's own config dir, which is then
+	// searched even where claude-profile hides it.
+	if sel.OwnEnvironment() {
+		p.Named = true
 	}
 	// Every config dir on this host, not only the one the environment
 	// names: the session's own Paths say which it was found in. With

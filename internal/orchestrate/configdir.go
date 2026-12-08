@@ -34,11 +34,34 @@ func Bind(ctx context.Context, o Options, src, dst remote.Endpoint) error {
 	return nil
 }
 
+// useConfigDir roots ep at dir. The endpoint is told even when it is
+// there already: being told is what makes the directory the endpoint's
+// own where the host's claude-profile hides it (a $HOME/.claude every
+// helper starts at), and `continue` and `abandon` of a job in such a
+// directory need exactly that.
 func useConfigDir(ctx context.Context, ep remote.Endpoint, dir string) error {
-	if dir == "" || sameDir(ep.Paths().ConfigDir, dir) {
+	if dir == "" {
 		return nil
 	}
-	return ep.UseConfigDir(ctx, dir)
+	return ep.UseConfigDir(ctx, filepath.Clean(dir))
+}
+
+// BindSourceChoice roots the source endpoint at the config dir the user
+// named for it (--source-config-dir with --from; with --to the source is
+// this machine and --config-dir did it already), before the session is
+// looked for: it is how a session in a directory the source hides is
+// reached. Nothing to do when none was named.
+func BindSourceChoice(ctx context.Context, o Options, src remote.Endpoint) error {
+	if o.Direction != "from" || o.SourceConfigDir == "" {
+		return nil
+	}
+	if err := useConfigDir(ctx, src, o.SourceConfigDir); err != nil {
+		if msg, ok := refusalMessage(err); ok {
+			return refusef("--source-config-dir: %s", msg)
+		}
+		return fmt.Errorf("source config dir: %w", err)
+	}
+	return nil
 }
 
 func sameDir(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }

@@ -77,6 +77,11 @@ func (a *app) endpoints(ctx context.Context, o orchestrate.Options) (remote.Endp
 	if localDir != "" {
 		localPaths = localPaths.WithConfigDir(localDir)
 	}
+	// A teleport started from inside the session it moves: the session is
+	// in this process's own config dir, even one claude-profile hides.
+	if o.Direction != "from" && o.Selector.OwnEnvironment() {
+		localPaths.Named = true
+	}
 	local := a.localEndpoint(ctx, localPaths)
 	// --config-dir on the source side says which config dir the session is
 	// in: only that one is searched.

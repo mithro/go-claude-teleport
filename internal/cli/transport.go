@@ -47,7 +47,7 @@ func envPaths(env []string) (session.Paths, error) {
 	// to say; it is asked when (and if) the list is first needed. Where a
 	// list that could not be had is reported is the caller's to say
 	// (warnProfilesTo).
-	p.Profiles = profileSourceFn(home, env)
+	p.Profiles = profileSourceFn(context.Background(), home, env)
 	return p, nil
 }
 

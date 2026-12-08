@@ -55,7 +55,11 @@ type app struct {
 	// profiles asks this host's claude-profile for its profiles, at most
 	// once per run (profileSource).
 	profiles *session.ProfileSource
-	flags    *teleportFlags // root flags incl. the persistent --json/-v/-q
+	// profileCtx is what a claude-profile being waited for runs under, and
+	// stopProfileTool cancels it (profileToolContext).
+	profileCtx      context.Context
+	stopProfileTool context.CancelFunc
+	flags           *teleportFlags // root flags incl. the persistent --json/-v/-q
 
 	// Additions (Task 21): paths is resolved lazily by ensurePaths() (so
 	// commands that never need it, like `version`, still work with no
@@ -158,9 +162,22 @@ func (a *app) profileSource(home string) *session.ProfileSource {
 		// is not the one claude-profile would have given: list and
 		// inspect as much as a teleport. a.logf is read when the warning
 		// is made, not now: a command may replace it.
-		a.profiles = profileSourceFn(home, a.envSlice()).WarnTo(func(w string) { a.logf("warning: %s", w) })
+		ctx, _ := a.profileToolContext()
+		a.profiles = profileSourceFn(ctx, home, a.envSlice()).WarnTo(func(w string) { a.logf("warning: %s", w) })
 	}
 	return a.profiles
+}
+
+// profileToolContext is the context this process's claude-profile runs
+// under, and what cancels it. A command that handles SIGINT/SIGTERM itself
+// (the detached runner) cancels it when one arrives, so the tool is not
+// waited out; a command that does not is ended by the signal, and the
+// tool with it (remote.ListProfiles).
+func (a *app) profileToolContext() (context.Context, context.CancelFunc) {
+	if a.profileCtx == nil {
+		a.profileCtx, a.stopProfileTool = context.WithCancel(context.Background())
+	}
+	return a.profileCtx, a.stopProfileTool
 }
 
 // profileSourceFn is remote.ProfileSource; a variable so that tests do

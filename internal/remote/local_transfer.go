@@ -199,7 +199,10 @@ func (l *Local) ListSessions(ctx context.Context) ([]SessionSummary, error) {
 	// Every config dir on the host, not just the one this endpoint is
 	// rooted at: a session lives in exactly one profile, and a listing
 	// that showed only $HOME/.claude's would hide all the others.
-	all := l.paths.DistinctPaths()
+	// They are the directories Hello reports (allPathsLocked).
+	l.mu.Lock()
+	all := session.DistinctPaths(l.allPathsLocked())
+	l.mu.Unlock()
 	// running is keyed by config dir as well as session id: a session that
 	// was copied between profiles is running in ONE of them, and its other
 	// copy is still just a transcript on disk.

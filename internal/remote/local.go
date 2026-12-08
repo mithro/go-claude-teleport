@@ -61,11 +61,7 @@ type Local struct {
 	opts             LocalOptions
 	Hostname         string
 
-	mu sync.Mutex
-	// named says the config dir this endpoint is rooted at was chosen by
-	// UseConfigDir: somebody named it, so it counts as one of the host's
-	// even where the host's claude-profile hides it.
-	named    bool
+	mu       sync.Mutex
 	freezers map[int]*procx.Freezer
 
 	// procs scans the process table (opts.ProcRoot); shared by the tmux
@@ -237,10 +233,14 @@ func isProfileLauncher(claudePath, profilePath string) bool {
 // Session's Paths name the one it was found in, and the driver re-roots
 // the endpoint there with UseConfigDir before asking anything else.
 func (l *Local) ResolveSession(ctx context.Context, sel session.Selector) (*session.Session, error) {
+	l.mu.Lock()
+	own, all := l.paths, session.DistinctPaths(l.allPathsLocked())
+	l.mu.Unlock()
 	if l.OwnConfigDirOnly {
-		return session.Resolve(l.paths, sel, l.opts.Probe)
+		return session.Resolve(own, sel, l.opts.Probe)
 	}
-	return session.ResolveAcross(l.paths, sel, l.opts.Probe)
+	// The same directories Hello reports and LocateSession looks in.
+	return session.ResolveAcrossIn(own, all, sel, l.opts.Probe)
 }
 
 func (l *Local) InventorySession(ctx context.Context, id session.ID) (*session.Inventory, *session.Usage, error) {

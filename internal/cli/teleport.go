@@ -66,6 +66,9 @@ func (a *app) teleportOptions(f teleportFlags, args []string) (orchestrate.Optio
 		o.Direction, o.Target = "from", f.From
 	}
 	o.DestProfile = f.DestProfile
+	if f.SourceConfigDir != "" {
+		o.SourceConfigDir = filepath.Clean(f.SourceConfigDir)
+	}
 	if f.DestConfigDir != "" {
 		o.DestConfigDir = filepath.Clean(f.DestConfigDir)
 	}
@@ -113,6 +116,10 @@ func (a *app) teleport(ctx context.Context, o orchestrate.Options, dryRun bool) 
 	}
 	src, dst, closeFn, err := a.endpoints(ctx, o)
 	if err != nil {
+		return a.fail(err)
+	}
+	if err := orchestrate.BindSourceChoice(ctx, o, src); err != nil {
+		closeFn()
 		return a.fail(err)
 	}
 	sess, err := src.ResolveSession(ctx, o.Selector)
@@ -653,6 +660,10 @@ func newInternalRunnerCmd(a *app) *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
 			defer stop()
+			// The signal no longer ends the process by itself: a
+			// claude-profile being waited for must not hold the runner up.
+			_, stopTool := a.profileToolContext()
+			defer context.AfterFunc(ctx, stopTool)()
 			logf := func(format string, v ...any) {
 				fmt.Fprintf(a.stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, v...))
 			}

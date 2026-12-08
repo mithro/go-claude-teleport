@@ -86,12 +86,15 @@ func (l *Local) UseConfigDir(ctx context.Context, dir string) error {
 		}
 		return &Error{Code: "refused", Message: msg}
 	}
+	// Either way the result is Named (session.Paths.WithConfigDir): the
+	// driver chose this directory, so it is the endpoint's own for every
+	// op — Hello, ResolveSession, ListSessions, LocateSession — even where
+	// it is a $HOME/.claude the host's claude-profile hides.
 	if dir == filepath.Clean(l.base.ConfigDir) {
-		l.paths = l.base // exactly as the environment had it
+		l.paths = l.base.WithConfigDir(dir) // the paths exactly as the environment had them
 	} else {
 		l.paths = l.paths.WithConfigDir(dir)
 	}
-	l.named = true
 	return nil
 }
 
@@ -144,9 +147,6 @@ func (l *Local) allProfilesLocked() []session.Profile {
 		}
 		return false
 	}
-	if l.named && !has(l.paths.ConfigDir) {
-		out = append([]session.Profile{l.paths.Profile()}, out...)
-	}
 	if !has(l.base.ConfigDir) && !l.base.OwnHidden() {
 		out = append(out, l.base.Profile())
 	}
@@ -155,9 +155,27 @@ func (l *Local) allProfilesLocked() []session.Profile {
 
 // LocateSession lists the config dirs on this host holding a transcript
 // for id (session.LocateSession).
+//
+// It looks in one directory more than is searched or reported otherwise:
+// a $HOME/.claude that the host's claude-profile hides. The question here
+// is whether putting the session somewhere would make a SECOND copy of
+// it, and a copy in $HOME/.claude is one a plain `claude --resume` there
+// finds, hidden or not. Looking is not offering.
 func (l *Local) LocateSession(ctx context.Context, id session.ID) ([]session.Profile, error) {
 	l.mu.Lock()
 	all := l.allPathsLocked()
+	def := session.DefaultConfigDir(l.base.Home)
+	found := false
+	for _, p := range all {
+		found = found || filepath.Clean(p.ConfigDir) == def
+	}
+	if !found {
+		if filepath.Clean(l.base.ConfigDir) == def {
+			all = append(all, l.base)
+		} else {
+			all = append(all, l.paths.WithConfigDir(def))
+		}
+	}
 	l.mu.Unlock()
 	return session.LocateSessionIn(all, id)
 }
