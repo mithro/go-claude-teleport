@@ -152,7 +152,7 @@ With `--from`, selection runs on the remote machine with the same rules.
 | `--tmux-socket NAME` | destination tmux socket name (default: same as the source) |
 | `--no-tmux` | do not use tmux on the destination (end state must be `idle`) |
 | `--exclude GLOB` | omit matching files from the repository transfer, repeatable |
-| `--include-ignored` | also transfer gitignored files (see [Caveats](#caveats--known-limitations)) |
+| `--include-ignored` | also transfer gitignored files that git does not track (tracked files always travel); the plan says how many files and bytes this would add (see [Caveats](#caveats--known-limitations)) |
 | `--dry-run` | preflight and plan only; nothing touched, nothing frozen |
 | `--exit-timeout D` / `--start-timeout D` | bounded waits (defaults 30s / 90s) |
 | `--config-dir DIR` | local `CLAUDE_CONFIG_DIR` override |
@@ -227,13 +227,34 @@ before anything moves.
 
 | Case | What happens |
 |---|---|
-| `M` absent on the destination | the whole repository is transferred (minus other linked worktrees and `--exclude`d or gitignored files); `W`'s linked-worktree metadata is repaired for the destination paths — exactly what `git worktree repair` does, e.g. `~/repo/.worktrees/x` becomes the destination's main repo `~/repo` plus a repaired worktree at `~/repo/.worktrees/x` |
+| `M` absent on the destination | the whole repository is transferred (minus other linked worktrees, `--exclude`d files and gitignored files git does not track — a **tracked** file always travels, even under a directory `.gitignore` lists); `W`'s linked-worktree metadata is repaired for the destination paths — exactly what `git worktree repair` does, e.g. `~/repo/.worktrees/x` becomes the destination's main repo `~/repo` plus a repaired worktree at `~/repo/.worktrees/x` |
 | `M` present on the destination | it must be the same repository (same root commit), else refused at preflight; only the missing objects travel, as one packfile; the branch is created or fast-forwarded — **never rewound**; a linked worktree is created at `W` (refused if `W` exists or the branch is checked out elsewhere), or a plain checkout is fast-forwarded in place (refused unless clean and on the same branch); the dirty state (staged/modified/untracked) is then applied on top; uncommitted deletions are reported but never performed |
 | not a git repository | the cwd is copied as plain files |
 
 The tool uses go-git in-process; it never runs `git`. `inspect --host` and
 `--dry-run` print every one of these decisions, and the caveats below,
 before anything moves.
+
+The plan also lists **what is left behind on the source**, as warnings
+rather than refusals:
+
+```
+Git
+  fresh-main: /home/alice/github/x is absent on the destination; the whole repository is transferred
+  2 other linked worktree(s) are NOT transferred (their branches are):
+    /home/alice/github/x/.worktrees/a [feature/a]
+    /home/alice/github/x/.worktrees/b [feature/b] — 2 uncommitted change(s) exist ONLY on the source
+  gitignored files are NOT transferred: 1234 file(s), 17.5 MB (.venv/ 17.0 MB, tmp/scratch.bin 500.0 KB); pass --include-ignored to send them
+```
+
+- every other linked worktree is named with its branch. Its checkout never
+  travels; uncommitted changes in it (staged, modified, untracked or
+  deleted paths) exist only on the source and are flagged per worktree —
+  commit or move them first if you need them on the destination.
+- the gitignored, untracked files of the main checkout and the session's
+  worktree are counted and sized, with the largest paths named, so the
+  cost of `--include-ignored` is visible before choosing. The other
+  worktrees' checkouts are not part of that figure.
 
 ## tmux
 
@@ -358,7 +379,12 @@ here with `--from <host>` to inspect it locally).
 - **`--include-ignored` is inert in existing-main mode.** It only affects a
   fresh-main transfer; when the repository already exists on the
   destination, gitignored destination content is preserved as-is and
-  ignored source files are not force-sent.
+  ignored source files are not force-sent. The plan still says how much
+  gitignored content stays behind.
+- **Other linked worktrees are never transferred.** In a fresh-main
+  transfer their branches travel with the repository, their checkouts do
+  not; in existing-main mode only the session's own commits travel. The
+  plan lists them and flags uncommitted changes, but does not refuse.
 - **Submodule gitlinks transfer stale.** The gitlink (commit pointer)
   moves; submodule working trees are not synced.
 - **The `relativeworktrees` git extension is unsupported** and fails loudly
