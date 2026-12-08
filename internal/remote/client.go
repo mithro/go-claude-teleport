@@ -410,7 +410,11 @@ func (c *Client) Close() error {
 }
 
 // Info is the Hello result.
-func (c *Client) Info() HostInfo { return c.info }
+func (c *Client) Info() HostInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.info
+}
 
 func (c *Client) Hello(ctx context.Context) (HostInfo, error) {
 	var info HostInfo
@@ -418,7 +422,11 @@ func (c *Client) Hello(ctx context.Context) (HostInfo, error) {
 	return info, err
 }
 
-func (c *Client) Paths() session.Paths { return c.paths }
+func (c *Client) Paths() session.Paths {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.paths
+}
 
 func (c *Client) ResolveSession(ctx context.Context, sel session.Selector) (*session.Session, error) {
 	var r ResolveSessionResult

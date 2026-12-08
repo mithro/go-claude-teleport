@@ -56,7 +56,7 @@ func decode[T any](args json.RawMessage) (T, error) {
 // ops.go or ops_plan03.go so Client and Server cannot drift apart, and
 // every handler takes an Endpoint, so handle needs exactly one lookup and
 // no concrete-type assertion.
-var dispatch = mergeOps(plan02Ops, plan03Ops)
+var dispatch = mergeOps(plan02Ops, plan03Ops, profileOps)
 
 // mergeOps builds the dispatch table, refusing (loudly, at init) to let two
 // tables claim the same op name.

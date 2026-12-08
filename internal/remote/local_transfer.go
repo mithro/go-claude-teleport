@@ -24,6 +24,11 @@ type SessionSummary struct {
 	LastTS  string     `json:"last_ts"`
 	Name    string     `json:"name"`
 	Tmux    string     `json:"tmux"`
+	// Profile and ConfigDir say which of the host's config dirs holds the
+	// session (session.Profile's Name and Dir). The listing covers all of
+	// them.
+	Profile   string `json:"profile,omitempty"`
+	ConfigDir string `json:"config_dir,omitempty"`
 }
 
 // BuildManifest hashes files on this host and saves jobs/<jobID>/manifest.json.
@@ -187,18 +192,30 @@ func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids [
 // host was indistinguishable from an idle one — the one state the whole
 // placeholder mechanism exists to make visible.
 func (l *Local) ListSessions(ctx context.Context) ([]SessionSummary, error) {
-	regs, err := session.ReadRegistry(l.paths.SessionsDir())
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
 	procs, err := l.procs()
 	if err != nil {
 		return nil, err
 	}
-	byID := map[string]session.Registry{}
-	for _, r := range regs {
-		if procs.Alive(r.PID, r.ProcStart) {
-			byID[r.SessionID] = r
+	// Every config dir on the host, not just the one this endpoint is
+	// rooted at: a session lives in exactly one profile, and a listing
+	// that showed only $HOME/.claude's would hide all the others.
+	all := l.paths.AllPaths()
+	// running is keyed by config dir as well as session id: a session that
+	// was copied between profiles is running in ONE of them, and its other
+	// copy is still just a transcript on disk.
+	type key struct{ dir, id string }
+	running := map[key]session.Registry{}
+	runningAnywhere := map[string]bool{}
+	for _, p := range all {
+		regs, err := session.ReadRegistry(p.SessionsDir())
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, r := range regs {
+			if procs.Alive(r.PID, r.ProcStart) {
+				running[key{p.ConfigDir, r.SessionID}] = r
+				runningAnywhere[r.SessionID] = true
+			}
 		}
 	}
 	// A live registry entry always wins: a running Claude whose pane also
@@ -221,48 +238,52 @@ func (l *Local) ListSessions(ctx context.Context) ([]SessionSummary, error) {
 			if !ok || !placeholder || sid == "" {
 				continue
 			}
-			if _, running := byID[sid]; running {
+			if runningAnywhere[sid] {
 				continue
 			}
 			suspended[sid] = pi
 		}
 	}
-	projects, err := os.ReadDir(l.paths.ProjectsDir())
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
 	var out []SessionSummary
-	for _, p := range projects {
-		if !p.IsDir() {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(l.paths.ProjectsDir(), p.Name()))
-		if err != nil {
+	for _, p := range all {
+		profile := p.Profile()
+		projects, err := os.ReadDir(p.ProjectsDir())
+		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		for _, f := range files {
-			name := f.Name()
-			if filepath.Ext(name) != ".jsonl" {
+		for _, proj := range projects {
+			if !proj.IsDir() {
 				continue
 			}
-			id, err := session.ParseID(name[:len(name)-len(".jsonl")])
-			if err != nil {
-				continue
-			}
-			meta, err := session.ReadMeta(filepath.Join(l.paths.ProjectsDir(), p.Name(), name))
+			files, err := os.ReadDir(filepath.Join(p.ProjectsDir(), proj.Name()))
 			if err != nil {
 				return nil, err
 			}
-			sum := SessionSummary{ID: id, State: session.StateIdle.String(), Cwd: meta.LaunchCwd, Branch: meta.Branch, Version: meta.Version, LastTS: meta.LastTS}
-			if r, ok := byID[string(id)]; ok {
-				sum.State, sum.Name, sum.Tmux = session.StateRunning.String(), r.Name, r.Tmux
-			} else if pi, ok := suspended[string(id)]; ok {
-				sum.State = session.StateSuspended.String()
-				sum.Tmux = tmuxx.RefString(&session.TmuxRef{Session: pi.Session, WindowID: pi.WindowID, PaneID: pi.PaneID})
+			for _, f := range files {
+				name := f.Name()
+				if filepath.Ext(name) != ".jsonl" {
+					continue
+				}
+				id, err := session.ParseID(name[:len(name)-len(".jsonl")])
+				if err != nil {
+					continue
+				}
+				meta, err := session.ReadMeta(filepath.Join(p.ProjectsDir(), proj.Name(), name))
+				if err != nil {
+					return nil, err
+				}
+				sum := SessionSummary{ID: id, State: session.StateIdle.String(), Cwd: meta.LaunchCwd, Branch: meta.Branch, Version: meta.Version, LastTS: meta.LastTS,
+					Profile: profile.Name, ConfigDir: profile.Dir}
+				if r, ok := running[key{p.ConfigDir, string(id)}]; ok {
+					sum.State, sum.Name, sum.Tmux = session.StateRunning.String(), r.Name, r.Tmux
+				} else if pi, ok := suspended[string(id)]; ok {
+					sum.State = session.StateSuspended.String()
+					sum.Tmux = tmuxx.RefString(&session.TmuxRef{Session: pi.Session, WindowID: pi.WindowID, PaneID: pi.PaneID})
+				}
+				out = append(out, sum)
 			}
-			out = append(out, sum)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].LastTS > out[j].LastTS })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].LastTS > out[j].LastTS })
 	return out, nil
 }
