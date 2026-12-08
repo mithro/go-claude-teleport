@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -146,8 +147,26 @@ func TestDiffOffersAnUpdateOnlyForAFileStillAsThisJobPlacedIt(t *testing.T) {
 		if st := h.diff(t, m); st[0] != UpdateCandidate {
 			t.Errorf("status = %s, want %s", st[0], UpdateCandidate)
 		}
-		if _, err := os.Lstat(StagedPath(h.staging, 0)); !os.IsNotExist(err) {
-			t.Errorf("the stale staged copy is still there (err=%v)", err)
+		// Diff also runs at preflight and removes nothing here; it is the
+		// transfer step's Receive that replaces the stale copy.
+		if got := mustRead(t, StagedPath(h.staging, 0)); got != "v2 of a, NEWER" {
+			t.Errorf("Diff changed the staged copy: %q", got)
+		}
+		src := filepath.Join(t.TempDir(), "a.go")
+		writeFile(t, src, "v3 of a, newer")
+		m.Entries[0].Src = src
+		var stream bytes.Buffer
+		if err := Send(context.Background(), m, Need(m, h.diff(t, m)), &stream, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := Receive(context.Background(), m, &stream, h.staging, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustRead(t, StagedPath(h.staging, 0)); got != "v3 of a, newer" {
+			t.Errorf("after the transfer the staged copy is %q", got)
+		}
+		if st := h.diff(t, m); st[0] != StagedUpdate {
+			t.Errorf("status = %s, want %s", st[0], StagedUpdate)
 		}
 	})
 }
