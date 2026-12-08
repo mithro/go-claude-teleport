@@ -505,16 +505,30 @@ here with `--from <host>` to inspect it locally).
   session that would hit that dialog fails confirmation instead — accept
   it once on the destination (`claude` in that directory) and re-run
   `claude-teleport continue <session>`.
-- **Repository files the destination changed are left alone on
-  `continue`.** A file under the repository that this job installed and
-  that has changed there since (a file edited by hand) is not sent again
-  and not compared again; the destination's version stands. That holds
-  only while the source's copy is still what was installed: if the source
-  has changed it too, `continue` stops at install and names the file,
-  rather than keep either version silently. Git's index file is the
-  exception — any `git status` rewrites it on either machine — and once
-  installed it is always the destination's, so changes staged on the
+- **Repository files that changed between attempts, on `continue`.** For
+  a regular file under the repository that this job already installed,
+  what `continue` does depends on which side changed it since (the
+  source's files are read again when its Claude is in a tmux pane):
+
+  | source's copy | destination's copy | `continue` |
+  |---|---|---|
+  | unchanged | as installed | nothing to do |
+  | unchanged | changed (edited by hand) | left alone: the destination's version stands, and it is not compared again |
+  | unchanged | gone | installed again |
+  | changed | as installed | the newer copy is sent and replaces it — nothing is lost, the replaced content came from the source |
+  | changed | changed | stops at install, names the file and says both changed; neither version is overwritten |
+  | changed | gone | the newer copy is installed |
+
+  "As installed" is judged on the destination, from its own record of
+  what this job placed there and the file's current content; a file the
+  job did not put there is never replaced. After a stop for a file that
+  changed on both sides, move the destination's copy out of the way (or
+  make the two identical) and run `continue` again. Git's index file is
+  the exception — any `git status` rewrites it on either machine — and
+  once installed it is always the destination's, so changes staged on the
   source after a failed attempt do not reach the destination's index.
+  Files **created** on the source after the first attempt are not picked
+  up by `continue`: the list of files is the one made at preflight.
 - **A pane that exports another `CLAUDE_CONFIG_DIR`.** The placeholder
   typed into the destination pane names the config dir only for a
   profile. For `~/.claude` it relies on the pane's shell not exporting
