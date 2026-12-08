@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -516,5 +517,104 @@ func TestReservedWithoutClaudeProfilesList(t *testing.T) {
 	}
 	if pr := base.WithConfigDir(work).Profile(); !pr.Reserved {
 		t.Errorf("own profile: %+v", pr)
+	}
+}
+
+// Which of two nested extra profiles is passed over must not depend on
+// what they are called: the outer one is kept, the inner one is not.
+func TestVetProfileListNestedPairsDoNotDependOnNames(t *testing.T) {
+	home, _ := profileHome(t)
+	parent := filepath.Join(home, "x", "parent")
+	child := filepath.Join(parent, "child")
+	mustMkdir(t, child)
+	for _, c := range []struct{ parentName, childName string }{{"aparent", "zchild"}, {"zparent", "achild"}} {
+		in := []Profile{{Name: c.parentName, Dir: parent}, {Name: c.childName, Dir: child}}
+		sort.Slice(in, func(i, j int) bool { return in[i].Name < in[j].Name }) // the tool's order
+		kept, skipped := VetProfileList(home, in)
+		if got, want := names(kept), c.parentName+"="+parent; got != want {
+			t.Errorf("%v: kept %s, want %s", c, got, want)
+		}
+		if len(skipped) != 1 || !strings.Contains(skipped[0], `"`+c.childName+`"`) || !strings.Contains(skipped[0], `inside the directory of profile "\"`+c.parentName+`\""`) && !strings.Contains(skipped[0], `inside the directory of profile "`+c.parentName+`"`) {
+			t.Errorf("%v: skipped %q", c, skipped)
+		}
+	}
+}
+
+// A ~/.claude-NAME is kept as listed, except one that leads to "/", the
+// home directory or a parent of it: every other profile would be inside it.
+// And an extra directory around a ~/.claude-NAME's real directory goes,
+// not the named profile.
+func TestVetProfileListJudgesPatternNamesByTheirRealPath(t *testing.T) {
+	home, _ := profileHome(t, "work")
+	far := filepath.Join(home, "elsewhere", "far")
+	store := filepath.Join(home, "store")
+	mustMkdir(t, far)
+	mustMkdir(t, filepath.Join(store, "linked"))
+	for name, target := range map[string]string{"root": "/", "home": home, "up": filepath.Dir(home), "linked": filepath.Join(store, "linked")} {
+		if err := os.Symlink(target, filepath.Join(home, ".claude-"+name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := []Profile{
+		{Name: "far", Dir: far},
+		{Name: "home", Dir: filepath.Join(home, ".claude-home")},
+		{Name: "linked", Dir: filepath.Join(home, ".claude-linked")},
+		{Name: "root", Dir: filepath.Join(home, ".claude-root")},
+		{Name: "store", Dir: store},
+		{Name: "up", Dir: filepath.Join(home, ".claude-up")},
+		{Name: "work", Dir: filepath.Join(home, ".claude-work")},
+	}
+	kept, skipped := VetProfileList(home, in)
+	if got, want := names(kept), "far="+far+" linked="+filepath.Join(home, ".claude-linked")+" work="+filepath.Join(home, ".claude-work"); got != want {
+		t.Errorf("kept\n got  %s\n want %s", got, want)
+	}
+	all := strings.Join(skipped, "\n")
+	for name, why := range map[string]string{"root": "leads to the home directory", "home": "leads to the home directory", "up": "leads to the home directory", "store": `contains the directory of profile "linked"`} {
+		found := false
+		for _, s := range skipped {
+			found = found || strings.HasPrefix(s, `"`+name+`" `) && strings.Contains(s, why)
+		}
+		if !found {
+			t.Errorf("%s must be skipped saying %q:\n%s", name, why, all)
+		}
+	}
+	if len(skipped) != 4 {
+		t.Errorf("%d skipped, want 4:\n%s", len(skipped), all)
+	}
+}
+
+// A search that did not look in a hidden ~/.claude says so, and how to
+// look there; a process asking about the session it runs inside (Named)
+// does look there.
+func TestAHiddenDefaultIsNamedInTheErrorAndSearchedFromInside(t *testing.T) {
+	home, base := profileHome(t, "work")
+	def, work := filepath.Join(home, ".claude"), filepath.Join(home, ".claude-work")
+	putTranscript(t, def, "/w/p", profSID)
+	mustWrite(t, filepath.Join(home, ".claude-other", ".claude.json"), "{}")
+	for name, src := range map[string]*ProfileSource{"one profile": listed(home, "work", work), "none": listed(home), "two": listed(home, "work", work, "other", filepath.Join(home, ".claude-other"))} {
+		base.Profiles = src
+		_, err := ResolveAcross(base, Selector{ID: profSID}, nil)
+		if !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, w := range []string{def + " was not searched", "claude-profile hides it", "--config-dir " + def, "--source-config-dir " + def} {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: the error lacks %q: %v", name, w, err)
+			}
+		}
+		inside := base
+		inside.Named = true
+		if s, err := ResolveAcross(inside, Selector{ID: profSID}, nil); err != nil || s.Paths.ConfigDir != def {
+			t.Errorf("%s: from inside the session: %v", name, err)
+		}
+	}
+	// Nothing hidden: no hint.
+	base.Profiles = nil
+	if _, err := ResolveAcross(base, Selector{ID: profSID2}, nil); err == nil || strings.Contains(err.Error(), "not searched") {
+		t.Errorf("no hint when nothing is hidden: %v", err)
+	}
+	if !(Selector{Current: true, ID: profSID}).OwnEnvironment() || !(Selector{Current: true, TmuxPane: "%1"}).OwnEnvironment() ||
+		(Selector{ID: profSID}).OwnEnvironment() || (Selector{Current: true}).OwnEnvironment() {
+		t.Error("OwnEnvironment: only a selector taken from the process's own environment")
 	}
 }
