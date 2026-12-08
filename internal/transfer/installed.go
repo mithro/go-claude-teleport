@@ -52,6 +52,13 @@ type installedRecord struct {
 	// session later driven from the other host), and the next teleport of
 	// the session has the same job id. It is a different attempt.
 	Attempt string `json:"attempt,omitempty"`
+	// Rewritten is the hash of content this job itself wrote to the file
+	// after placing it (git-attach's repair of a linked worktree's path
+	// files), and IndexSum what a git index this job placed staged
+	// (indexDigest). Either keeps the file deletable by abandon although
+	// its bytes are no longer the installed ones — see rewritten.go.
+	Rewritten string `json:"rewritten,omitempty"`
+	IndexSum  string `json:"index_sum,omitempty"`
 }
 
 // holds reports whether sum is content this job placed at the record's Dst.
@@ -359,6 +366,14 @@ func (v *validator) recordPlaced(e Entry, createdDirs []string) {
 	}
 	rec := recordOf(e)
 	rec.Attempt = v.m.Attempt
+	if rec.Kind == kindFile && filepath.Base(rec.Dst) == "index" {
+		if v.gitPaths == nil {
+			v.gitPaths = NewGitPaths(v.m)
+		}
+		if v.gitPaths.IsIndex(rec.Dst) {
+			rec.IndexSum = indexDigest(rec.Dst)
+		}
+	}
 	v.placed = append(v.placed, rec)
 }
 

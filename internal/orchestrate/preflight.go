@@ -175,6 +175,10 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 		return nil, err
 	default:
 		ds, err := dst.GitDestState(ctx, p.PathMap.ApplyPath(gi.MainDir), p.PathMap.ApplyPath(gi.Root), gi.Branch)
+		var derr *remote.Error
+		if errors.As(err, &derr) && derr.Code == "conflict" {
+			return nil, refusef("git: %s", derr.Message)
+		}
 		if err != nil {
 			return nil, err
 		}

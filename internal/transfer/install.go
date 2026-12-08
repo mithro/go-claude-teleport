@@ -530,7 +530,8 @@ func grantTrust(m *Manifest, p session.Paths, extra InstallExtras, rep *InstallR
 // can only ever NARROW what is removed — the licence comes from
 // jobs/<id>/installed.json, the record Install wrote as it placed each
 // thing. Content must still match what was placed (hash for a file, target
-// for a symlink), so anything edited since is left alone; a path this job
+// for a symlink; installedRecord.asLeft has the two exceptions, for files
+// this job or git itself rewrites), so anything edited since is left alone; a path this job
 // never placed is never touched, whatever the manifest claims about it.
 // Every entry additionally passes the same validator Install ran
 // (modeUninstall: the Root rules apply here too — the job's own roots are
@@ -602,7 +603,7 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool) ([]strin
 				errs = append(errs, fmt.Errorf("hash %s: %w", e.Dst, err))
 				continue
 			}
-			if !rec.holds(sum) {
+			if !rec.asLeft(dst, sum) {
 				continue // changed since this job installed it: left in place
 			}
 			if err := os.Remove(dst); err != nil {
