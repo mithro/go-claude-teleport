@@ -3,7 +3,6 @@ package cli
 
 import (
 	"context"
-	"os"
 
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
@@ -76,14 +75,12 @@ func (a *app) endpoints(ctx context.Context, o orchestrate.Options) (remote.Endp
 	}
 	localPaths := a.paths
 	if localDir != "" {
-		// As a destination it must at least be there already: a mistyped
-		// path would otherwise be created and filled with a session.
-		if fi, err := os.Stat(localDir); o.Direction == "from" && (err != nil || !fi.IsDir()) {
-			return nil, nil, nil, Exit(ExitRefused, "destination config dir %s is not an existing directory on this machine; nothing is created for a teleport (start Claude with it once, or create the profile, first)", localDir)
-		}
 		localPaths = localPaths.WithConfigDir(localDir)
 	}
 	local := a.localEndpoint(ctx, localPaths)
+	// --config-dir on the source side says which config dir the session is
+	// in: only that one is searched.
+	local.OwnConfigDirOnly = o.Direction != "from" && a.configDir != ""
 	var other remote.Endpoint
 	closeFn := func() {}
 	if o.LocalDest != nil {

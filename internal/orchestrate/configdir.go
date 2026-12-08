@@ -43,9 +43,20 @@ func useConfigDir(ctx context.Context, ep remote.Endpoint, dir string) error {
 
 func sameDir(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
 
-func holds(profiles []session.Profile, dir string) bool {
+// holds reports whether dir is one of the directories in profiles. known
+// is the host's own list of its profiles (HostInfo.Profiles), which says
+// what each directory really is once symlinks are resolved there: a
+// session found in ~/.claude is in ~/.claude-work too when the first is a
+// symlink to the second, and only that host can tell.
+func holds(profiles []session.Profile, dir string, known []session.Profile) bool {
+	real := filepath.Clean(dir)
+	for _, k := range known {
+		if sameDir(k.Dir, dir) {
+			real = k.RealDir()
+		}
+	}
 	for _, p := range profiles {
-		if sameDir(p.Dir, dir) {
+		if sameDir(p.Dir, dir) || p.RealDir() == real {
 			return true
 		}
 	}
@@ -122,7 +133,7 @@ func (p *Plan) bindDest(ctx context.Context, o Options, dst remote.Endpoint) err
 	}
 	switch {
 	case want != "":
-		if len(located) > 0 && !holds(located, want) {
+		if len(located) > 0 && !holds(located, want, profiles) {
 			return refusef("session %s already exists on %s in %s; installing it into %s as well would fork it. Teleport into the profile that has it, or move it first (claude-profile migrate --move)",
 				id.Short(), host, profileDirs(located), describeDir(home, want))
 		}
@@ -145,7 +156,7 @@ func (p *Plan) bindDest(ctx context.Context, o Options, dst remote.Endpoint) err
 	if p.DestInfo.ClaudeIsProfileLauncher && sameDir(want, session.DefaultConfigDir(home)) {
 		msg := fmt.Sprintf("`claude` on %s is claude-profile, which keeps %s for Claude Desktop and will not resume a session there; choose a profile with --dest-profile NAME (profiles on %s: %s)",
 			host, want, host, session.ProfileLabels(profiles))
-		if holds(located, want) {
+		if holds(located, want, profiles) {
 			msg += fmt.Sprintf(". The session is already in %s: move it into a profile first (claude-profile migrate --move --from default --to NAME %s)", want, id)
 		}
 		return refusef("%s", msg)
@@ -186,7 +197,7 @@ func adoptMovedSession(ctx context.Context, p *Plan, j *job.Journal, src, dst re
 	if len(located) == 0 {
 		return nil
 	}
-	if holds(located, cur) {
+	if holds(located, cur, p.DestInfo.Profiles) {
 		if len(located) > 1 {
 			logf("note: session %s exists in %d config dirs on %s (%s); this job works on the copy in %s", p.Session.ID.Short(), len(located), host, profileDirs(located), cur)
 		}
@@ -242,9 +253,7 @@ func (p *Plan) retargetDest(from, to string) error {
 	if err != nil {
 		return fmt.Errorf("retarget manifest: %w", err)
 	}
-	for i := range m.Entries {
-		m.Entries[i].Dst = swap.ApplyPath(m.Entries[i].Dst)
-	}
+	moveSessionEntries(m, swap)
 	if err := m.Save(p.ManifestPath); err != nil {
 		return fmt.Errorf("retarget manifest: %w", err)
 	}
@@ -279,8 +288,18 @@ func (p *Plan) placeMoved(m *transfer.Manifest) {
 	if p.DestMovedFrom == "" || sameDir(p.DestMovedFrom, p.Options.DestConfigDir) {
 		return
 	}
-	swap := session.NewPathMap(session.Mapping{From: p.DestMovedFrom, To: p.Options.DestConfigDir})
+	moveSessionEntries(m, session.NewPathMap(session.Mapping{From: p.DestMovedFrom, To: p.Options.DestConfigDir}))
+}
+
+// moveSessionEntries applies swap to the destination of everything but
+// repository content. A move between profiles takes the session's files;
+// a repository that happens to sit inside the old config dir (someone
+// working on ~/.claude itself) stays where it is.
+func moveSessionEntries(m *transfer.Manifest, swap session.PathMap) {
 	for i := range m.Entries {
+		if c := m.Entries[i].Category; c == session.CatRepo || c == session.CatWorktree {
+			continue
+		}
 		m.Entries[i].Dst = swap.ApplyPath(m.Entries[i].Dst)
 	}
 }

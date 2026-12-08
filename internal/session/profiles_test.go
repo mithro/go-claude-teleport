@@ -55,6 +55,11 @@ func TestDiscoverProfiles(t *testing.T) {
 		{Name: "creds", Dir: filepath.Join(home, ".claude-creds")},
 		{Name: "work", Dir: filepath.Join(home, ".claude-work")},
 	}
+	// Real is each directory as the host resolves it (the test's home may
+	// itself sit behind a symlink).
+	for i := range want {
+		want[i].Real = realDir(want[i].Dir)
+	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("(-want +got):\n%s", diff)
 	}

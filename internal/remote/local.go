@@ -51,10 +51,15 @@ type Local struct {
 	// the host's own environment names. It stays one of the host's config
 	// dirs after UseConfigDir has moved paths somewhere else, even when it
 	// follows no naming convention that discovery would find again.
-	base     session.Paths
-	selfExe  string
-	opts     LocalOptions
-	Hostname string
+	base session.Paths
+
+	// OwnConfigDirOnly makes ResolveSession look in this endpoint's own
+	// config dir alone instead of every profile on the host: the user
+	// named it (--config-dir).
+	OwnConfigDirOnly bool
+	selfExe          string
+	opts             LocalOptions
+	Hostname         string
 
 	mu       sync.Mutex
 	freezers map[int]*procx.Freezer
@@ -222,6 +227,9 @@ func isProfileLauncher(claudePath, profilePath string) bool {
 // Session's Paths name the one it was found in, and the driver re-roots
 // the endpoint there with UseConfigDir before asking anything else.
 func (l *Local) ResolveSession(ctx context.Context, sel session.Selector) (*session.Session, error) {
+	if l.OwnConfigDirOnly {
+		return session.Resolve(l.paths, sel, l.opts.Probe)
+	}
 	return session.ResolveAcross(l.paths, sel, l.opts.Probe)
 }
 

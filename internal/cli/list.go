@@ -152,7 +152,7 @@ func (a *app) listCmd() *cobra.Command {
 			}
 			// Every config dir on the host — unless --config-dir named
 			// one, which is a request for that one.
-			all := p.AllPaths()
+			all := p.DistinctPaths()
 			if a.configDir != "" {
 				all = []session.Paths{p}
 			}

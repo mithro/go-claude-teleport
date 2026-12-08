@@ -267,8 +267,9 @@ const paneTailLines = 12
 const PaneTailMarker = " shows:\n"
 
 // paneEscapes matches terminal escape sequences: CSI (ESC [ ... final
-// byte), OSC (ESC ] ... BEL or ESC \), and two-character escapes.
-var paneEscapes = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?|\x1b[@-Z\\\\^_]")
+// byte), OSC (ESC ] ... BEL or ESC \, never past the end of its line),
+// character-set designations (ESC ( B) and two-character escapes.
+var paneEscapes = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b\n]*(?:\x07|\x1b\\\\)?|\x1b[()*+].|\x1b[@-Z\\\\^_]")
 
 // PaneTail returns the last n non-blank lines of a pane's screen, each
 // indented, with trailing whitespace dropped. Blank lines are skipped

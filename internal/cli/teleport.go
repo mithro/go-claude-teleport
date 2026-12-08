@@ -100,6 +100,17 @@ func (a *app) runTeleport(ctx context.Context, f teleportFlags, args []string) i
 // drive it directly for the Options no flag can express (LocalDest) instead
 // of duplicating this sequence (finding A16).
 func (a *app) teleport(ctx context.Context, o orchestrate.Options, dryRun bool) int {
+	// With --from this machine is the destination, and the config dir
+	// named for it is taken at the user's word — but it must be there
+	// already: a mistyped path would otherwise be created and filled with
+	// a session. Checked here, when a teleport starts, and not where the
+	// endpoints of a stored job are opened: continue and abandon must
+	// still work on a job whose directory has since gone.
+	if o.Direction == "from" && o.DestConfigDir != "" {
+		if fi, err := os.Stat(o.DestConfigDir); err != nil || !fi.IsDir() {
+			return a.fail(Exit(ExitRefused, "destination config dir %s is not an existing directory on this machine; nothing is created for a teleport (start Claude with it once, or create the profile, first)", o.DestConfigDir))
+		}
+	}
 	src, dst, closeFn, err := a.endpoints(ctx, o)
 	if err != nil {
 		return a.fail(err)

@@ -33,6 +33,20 @@ type Profile struct {
 	// Default marks $HOME/.claude. With claude-profile installed it is
 	// reserved for Claude Desktop: its launcher refuses to resume there.
 	Default bool `json:"default,omitempty"`
+	// Real is Dir with symlinks resolved, as the host itself sees it. Two
+	// profiles with the same Real are one directory under two names
+	// (~/.claude a symlink to ~/.claude-work): both names stay usable, and
+	// a session in it is one session, not two copies. "" from a host that
+	// does not report it.
+	Real string `json:"real,omitempty"`
+}
+
+// RealDir is Real, or the cleaned Dir when the host did not report one.
+func (p Profile) RealDir() string {
+	if p.Real != "" {
+		return p.Real
+	}
+	return filepath.Clean(p.Dir)
 }
 
 // Label names the profile for a human: its name when it has one, else the
@@ -75,7 +89,7 @@ func ProfileName(home, dir string) string {
 // that file. A directory outside ~/.claude-NAME is reachable the way it
 // always was, by naming it with CLAUDE_CONFIG_DIR or --config-dir.
 func DiscoverProfiles(home string) []Profile {
-	out := []Profile{{Name: DefaultProfile, Dir: DefaultConfigDir(home), Default: true}}
+	out := []Profile{{Name: DefaultProfile, Dir: DefaultConfigDir(home), Default: true, Real: realDir(DefaultConfigDir(home))}}
 	if home == "" {
 		return out
 	}
@@ -95,7 +109,7 @@ func DiscoverProfiles(home string) []Profile {
 		if !isFile(filepath.Join(dir, ".claude.json")) && !isFile(filepath.Join(dir, ".credentials.json")) {
 			continue
 		}
-		out = append(out, Profile{Name: name[len(profilePrefix):], Dir: dir})
+		out = append(out, Profile{Name: name[len(profilePrefix):], Dir: dir, Real: realDir(dir)})
 	}
 	sort.SliceStable(out[1:], func(i, j int) bool { return out[1+i].Name < out[1+j].Name })
 	return out
@@ -158,7 +172,7 @@ func (p Paths) WithConfigDir(dir string) Paths {
 
 // Profile describes p's own config dir.
 func (p Paths) Profile() Profile {
-	return Profile{Name: ProfileName(p.Home, p.ConfigDir), Dir: p.ConfigDir, Default: filepath.Clean(p.ConfigDir) == DefaultConfigDir(p.Home)}
+	return Profile{Name: ProfileName(p.Home, p.ConfigDir), Dir: p.ConfigDir, Default: filepath.Clean(p.ConfigDir) == DefaultConfigDir(p.Home), Real: realDir(p.ConfigDir)}
 }
 
 // AllProfiles is every config dir this host is known to have: p's own
@@ -166,15 +180,32 @@ func (p Paths) Profile() Profile {
 // follow no convention at all — then the discovered ones.
 //
 // A directory reachable under two names (~/.claude a symlink to
-// ~/.claude-work, say) is listed once, under the first of them: listing it
-// twice would make every session in it look like two copies.
+// ~/.claude-work, say) is listed under both: each name has to stay
+// usable. Whatever COUNTS sessions goes through DistinctPaths instead.
 func (p Paths) AllProfiles() []Profile {
 	out := []Profile{p.Profile()}
-	seen := map[string]bool{realDir(p.ConfigDir): true}
 	for _, pr := range DiscoverProfiles(p.Home) {
-		if real := realDir(pr.Dir); !seen[real] {
-			seen[real] = true
+		if filepath.Clean(pr.Dir) != filepath.Clean(p.ConfigDir) {
 			out = append(out, pr)
+		}
+	}
+	return out
+}
+
+// DistinctPaths is AllPaths with each real directory once, under the
+// first name it is listed by: listing a directory twice would make every
+// session in it look like two copies.
+func (p Paths) DistinctPaths() []Paths { return DistinctPaths(p.AllPaths()) }
+
+// DistinctPaths drops from all every Paths whose config dir is, once
+// symlinks are resolved, the directory of an earlier one.
+func DistinctPaths(all []Paths) []Paths {
+	seen := map[string]bool{}
+	out := make([]Paths, 0, len(all))
+	for _, q := range all {
+		if real := realDir(q.ConfigDir); !seen[real] {
+			seen[real] = true
+			out = append(out, q)
 		}
 	}
 	return out
@@ -223,7 +254,7 @@ func LocateSession(p Paths, id ID) ([]Profile, error) {
 // LocateSessionIn is LocateSession over an explicit list of config dirs.
 func LocateSessionIn(all []Paths, id ID) ([]Profile, error) {
 	var out []Profile
-	for _, q := range all {
+	for _, q := range DistinctPaths(all) {
 		hits, err := filepath.Glob(filepath.Join(q.ProjectsDir(), "*", string(id)+".jsonl"))
 		if err != nil {
 			return nil, fmt.Errorf("glob transcripts under %s: %w", q.ProjectsDir(), err)
@@ -253,7 +284,7 @@ func LocateSessionIn(all []Paths, id ID) ([]Profile, error) {
 // A selector matching DIFFERENT sessions in different config dirs (a
 // short prefix) is ambiguous exactly as it is within one.
 func ResolveAcross(base Paths, sel Selector, probe PaneProbe) (*Session, error) {
-	all := base.AllPaths()
+	all := base.DistinctPaths()
 	if len(all) == 1 {
 		return Resolve(base, sel, probe)
 	}
