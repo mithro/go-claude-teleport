@@ -453,3 +453,78 @@ func TestFilesGitlinkUnderIgnoredDirIsWalkedAsItsOwnCheckout(t *testing.T) {
 		}
 	}
 }
+
+// TestFilesFreshMainSubmodulesArriveClean: two real, initialised
+// submodules of the same library — one under a directory the enclosing
+// repository ignores, one not. The library tracks a file under a path its
+// OWN .gitignore lists, beside an untracked ignored one. Both submodules
+// must arrive as they are on the source: the enclosing status, `git
+// submodule status` and each submodule's own status all unchanged. (The
+// tracked file used to be dropped, in the ignored position because the
+// whole submodule was and in the plain one because the library's rule hid
+// it; the submodule then reported it deleted.)
+func TestFilesFreshMainSubmodulesArriveClean(t *testing.T) {
+	base := t.TempDir()
+	lib := filepath.Join(base, "lib")
+	initRepo(t, lib)
+	writeFile(t, filepath.Join(lib, ".gitignore"), "out/\n")
+	writeFile(t, filepath.Join(lib, "out", "tracked.txt"), "tracked despite out/\n")
+	writeFile(t, filepath.Join(lib, "src.c"), "int x;\n")
+	gitCLI(t, lib, "add", "-A")
+	gitCLI(t, lib, "add", "-f", "out/tracked.txt")
+	gitCLI(t, lib, "commit", "-q", "-m", "library")
+
+	srcHome, dstHome := filepath.Join(base, "home", "alice"), filepath.Join(base, "home", "bob")
+	src := filepath.Join(srcHome, "x")
+	initRepo(t, src)
+	positions := []string{"vendor/lib", "plain/lib"}
+	for _, at := range positions {
+		gitCLI(t, src, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, at)
+	}
+	writeFile(t, filepath.Join(src, ".gitignore"), "vendor/\n")
+	commitAllCLI(t, src, "submodules, one under an ignored directory")
+	for _, at := range positions {
+		writeFile(t, filepath.Join(src, filepath.FromSlash(at), "out", "junk.o"), "untracked, ignored by the library\n")
+	}
+	if st := porcelain(t, src); st != nil {
+		t.Fatalf("fixture is not clean: %v", st)
+	}
+
+	info, err := Inspect(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := session.NewPathMap(session.Mapping{From: srcHome, To: dstHome})
+	p, err := PlanTransfer(info, &DestState{}, pm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Files(p, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range positions {
+		if !has(files, at+"/out/tracked.txt") || !has(files, at+"/src.c") {
+			t.Errorf("%s: tracked submodule files missing from the listing", at)
+		}
+		if has(files, at+"/out/junk.o") {
+			t.Errorf("%s/out/junk.o is untracked and ignored by the library; it must not be listed", at)
+		}
+	}
+	replayFiles(t, files, pm)
+	if err := Attach(context.Background(), p, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	dst := p.DstMain
+	if diff := cmp.Diff(porcelain(t, src), porcelain(t, dst)); diff != "" {
+		t.Errorf("enclosing status (-src +dst):\n%s", diff)
+	}
+	if diff := cmp.Diff(gitCLI(t, src, "submodule", "status"), gitCLI(t, dst, "submodule", "status")); diff != "" {
+		t.Errorf("git submodule status (-src +dst):\n%s", diff)
+	}
+	for _, at := range positions {
+		if st := porcelain(t, filepath.Join(dst, filepath.FromSlash(at))); st != nil {
+			t.Errorf("submodule %s is not clean on the destination: %v", at, st)
+		}
+	}
+}

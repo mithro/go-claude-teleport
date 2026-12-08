@@ -263,8 +263,8 @@ func entryFor(root, rel string, cat session.Category) (session.FileEntry, error)
 // not something the matcher documents. That is also git's own rule: a file
 // cannot be re-included once a parent directory is excluded.
 //
-// A tracked gitlink under an ignored path is the one tracked DIRECTORY; it
-// is handed to walkGitlink.
+// A tracked gitlink (submodule) is the one tracked DIRECTORY. Wherever it
+// lies, ignored path or not, it is handed to walkGitlink.
 func walk(o walkOptions) ([]session.FileEntry, error) {
 	var out []session.FileEntry
 	entryRoot := o.entryRoot
@@ -302,16 +302,19 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 				}
 				return nil
 			}
+			// Before any ignore rule is consulted: a gitlink is tracked,
+			// and what applies below it is the submodule's business.
+			if d.IsDir() && o.tracked.gitlink(rel) {
+				sub, err := walkGitlink(o, abs, entryRoot, full)
+				if err != nil {
+					return err
+				}
+				out = append(out, sub...)
+				return filepath.SkipDir
+			}
 			inGit := rel == ".git" || strings.HasPrefix(rel, ".git/")
 			if o.matcher != nil && !inGit && (ignoredDirs[path.Dir(rel)] || o.matcher.Match(strings.Split(rel, "/"), d.IsDir())) {
 				switch {
-				case d.IsDir() && o.tracked.gitlink(rel):
-					sub, err := walkGitlink(o, abs, entryRoot, full)
-					if err != nil {
-						return err
-					}
-					out = append(out, sub...)
-					return filepath.SkipDir
 				case d.IsDir() && o.tracked.dir(rel):
 					ignoredDirs[rel] = true
 				case !d.IsDir() && o.tracked.file(rel):
@@ -348,20 +351,25 @@ func walk(o walkOptions) ([]session.FileEntry, error) {
 	return out, nil
 }
 
-// walkGitlink lists a tracked gitlink (submodule) directory that an ignore
-// rule of the enclosing checkout covers. The gitlink is tracked, so its
-// directory must exist on the destination — a missing one shows in git
-// status as a deleted submodule, even when it was only ever an empty,
-// uninitialised directory — and a submodule that is NOT under an ignored
-// path has always had its working tree sent as plain files, so one that is
-// must not silently differ.
+// walkGitlink lists the directory of a tracked gitlink (submodule).
 //
-// The enclosing checkout's rules cannot be applied below the gitlink: the
-// rule that covers it would hide everything in it. So the directory is
-// walked as git itself treats a submodule — as a checkout of its own, with
-// the ignore rules found under it and, when it is initialised, its own
-// index for the tracked-files rule. --exclude patterns keep matching the
-// path within the enclosing checkout.
+// A submodule is a checkout of its own, and is walked as one — the way git
+// itself treats it: the ignore rules found under it apply, and its own
+// index (when it is initialised) feeds the tracked-files rule, so a file
+// the submodule tracks under a path the submodule ignores travels like any
+// other tracked file. Without that the destination's submodule reports the
+// file deleted and the enclosing checkout reports the submodule modified.
+//
+// The enclosing checkout's rules stop at the gitlink, in both directions.
+// One that covers the gitlink's path (an ignored vendor/) does not hide
+// it: the gitlink is tracked, so its directory must exist on the
+// destination — a missing one shows as a deleted submodule even when it
+// was only ever an empty, uninitialised directory. And one that happens to
+// match a name inside the submodule does not reach in.
+//
+// Every gitlink goes through here, ignored path or not, so the two cannot
+// differ. --exclude patterns keep matching the path within the enclosing
+// checkout.
 func walkGitlink(o walkOptions, abs, entryRoot, full string) ([]session.FileEntry, error) {
 	sub := o
 	sub.root, sub.entryRoot, sub.prefix = abs, entryRoot, full+"/"
@@ -372,7 +380,7 @@ func walkGitlink(o walkOptions, abs, entryRoot, full string) ([]session.FileEntr
 	// An uninitialised submodule is not a repository; neither is one whose
 	// git directory go-git cannot open. Nothing is tracked there as far as
 	// this walk can tell, which only means its own ignore rules apply in
-	// full — what happens to every submodule outside an ignored path.
+	// full.
 	if sub.tracked, err = trackedIn(abs); err != nil {
 		sub.tracked = nil
 	}
