@@ -385,6 +385,57 @@ func mustEntry(m *transfer.Manifest, id int) transfer.Entry {
 // deferred lists manifest ids that git-attach applies itself.
 func (r *runner) deferred() map[int]bool { return deferredEntries(r.p) }
 
+// destConfigDir is what the placeholder typed on the destination is told
+// about the session's config dir ("" for $HOME/.claude).
+func (r *runner) destConfigDir() string {
+	return placeholderConfigDir(r.p.DestInfo.Home, r.p.DestInfo.ConfigDir)
+}
+
+// settled lists, as a set, the repository files this job installed that
+// the destination has CHANGED since — and records them on the plan.
+//
+// Once a file is in place it is the destination's: a status query rewrites
+// the repository's index file, an editor saves over a source file, and a
+// Claude that resumed there before a later step failed may have rewritten
+// anything. Reading that as "not installed yet" made `continue` run
+// install again, which then (rightly) refused to overwrite the changed
+// file — so the job could never get past a step it had already completed.
+// Such an entry is settled: install has nothing more to do with it, and
+// never touches it.
+//
+// Only what THIS job placed qualifies (Plan.InstalledIDs — a file that
+// was already there with different content is still a collision), and
+// only repository content: the session's own files have their own rule
+// (destination-owned, see destOwnsSession).
+func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]transfer.Status) (map[int]bool, error) {
+	installed := make(map[int]bool, len(r.p.InstalledIDs))
+	for _, id := range r.p.InstalledIDs {
+		installed[id] = true
+	}
+	set := map[int]bool{}
+	var ids []int
+	for _, e := range m.Entries {
+		if !installed[e.ID] || st[e.ID] != transfer.PresentDifferent {
+			continue
+		}
+		if e.Category != session.CatRepo && e.Category != session.CatWorktree {
+			continue
+		}
+		set[e.ID] = true
+		ids = append(ids, e.ID)
+	}
+	if !sameIDs(ids, r.p.SettledIDs) {
+		for _, id := range ids {
+			r.logf("install: %s was installed by this job and has changed on the destination since; leaving it as it is", mustEntry(m, id).Dst)
+		}
+		r.p.SettledIDs = ids
+		if err := r.persist(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return set, nil
+}
+
 // foldInstalledIDs unions rep's fresh placements into Plan.InstalledIDs —
 // immutably (an id already present is never removed) and never
 // recomputed from Statuses (R-P3-23a). rep.InstalledIDs (StagedSame:
@@ -427,11 +478,19 @@ func (r *runner) installManifest(ctx context.Context) (*transfer.Manifest, error
 	if err != nil {
 		return nil, err
 	}
+	st, err := r.dst.ManifestDiff(ctx, m, r.p.JobID)
+	if err != nil {
+		return nil, err
+	}
+	settled, err := r.settled(ctx, m, st)
+	if err != nil {
+		return nil, err
+	}
 	d := r.deferred()
 	im := *m
 	im.Entries = nil
 	for _, e := range m.Entries {
-		if !d[e.ID] && !owned[e.ID] {
+		if !d[e.ID] && !owned[e.ID] && !settled[e.ID] {
 			im.Entries = append(im.Entries, e)
 		}
 	}
@@ -460,14 +519,19 @@ func (r *runner) verifyInstall(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	settled, err := r.settled(ctx, m, st)
+	if err != nil {
+		return false, err
+	}
 	memory := map[int]bool{}
 	for _, e := range r.p.Extras.Memory {
 		memory[e.ID] = true
 	}
 	for _, e := range m.Entries {
 		// A destination-owned entry is the destination's own, live file:
-		// it will never match the source's hash again, and must not.
-		if owned[e.ID] {
+		// it will never match the source's hash again, and must not. So is
+		// one this job installed and the destination has changed since.
+		if owned[e.ID] || settled[e.ID] {
 			continue
 		}
 		// A Deferred entry (the pane capture, and existing-main's dirty
@@ -703,7 +767,7 @@ func (r *runner) runStart(ctx context.Context) error {
 		}
 	}
 	if !atTrustPrompt {
-		argv := PlaceholderArgv(r.id(), r.captureOnDest(), true, "", "")
+		argv := PlaceholderArgv(r.id(), r.captureOnDest(), true, "", "", r.destConfigDir())
 		if err := r.dst.StartClaude(ctx, r.p.DestRef, r.id(), r.p.JobID, argv); err != nil {
 			return err
 		}
@@ -770,7 +834,7 @@ func (r *runner) runShape(ctx context.Context) error {
 	}
 	switch r.p.TargetState {
 	case "suspended":
-		argv := SuspendArgv(r.id(), r.captureOnDest(), r.p.DestInfo.HasClaudeResume)
+		argv := SuspendArgv(r.id(), r.captureOnDest(), r.p.DestInfo.HasClaudeResume, r.destConfigDir())
 		r.logf("shape: typing %v", argv)
 		return r.dst.TypeCommand(ctx, r.p.DestRef, argv)
 	case "idle":
@@ -937,7 +1001,8 @@ func (r *runner) runThawExit(ctx context.Context) error {
 	if r.p.CaptureEntryID >= 0 {
 		capture = filepath.Join(job.Dir(r.p.SourceInfo.DataDir, r.p.JobID), "capture.txt")
 	}
-	argv := PlaceholderArgv(r.id(), capture, false, r.p.DestInfo.Hostname, time.Now().UTC().Format(time.RFC3339))
+	argv := PlaceholderArgv(r.id(), capture, false, r.p.DestInfo.Hostname, time.Now().UTC().Format(time.RFC3339),
+		placeholderConfigDir(r.p.SourceInfo.Home, r.p.SourceInfo.ConfigDir))
 	return r.src.TypeCommand(ctx, r.p.Session.Tmux, argv)
 }
 
