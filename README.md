@@ -241,9 +241,20 @@ the choice and the reason (`config SRC -> DST`):
 
 Everything then uses that directory: the installed files, the
 `.claude.json` project entry, the placeholder typed into the destination
-pane (`claude-teleport placeholder --resume <id> --config-dir DIR`, which
-starts Claude with `CLAUDE_CONFIG_DIR` set accordingly) and the wait for
-the resumed Claude to register.
+pane and the wait for the resumed Claude to register. The placeholder is
+always told the directory (`claude-teleport placeholder --resume <id>
+--config-dir DIR`) and decides the `CLAUDE_CONFIG_DIR` of the Claude it
+starts, whatever the pane's own shell exports: set to a profile's
+directory, and *removed* for `~/.claude` — Claude Code keeps its global
+config in `~/.claude.json` only when the variable is absent. (If the
+destination's own login environment sets `CLAUDE_CONFIG_DIR` to
+`~/.claude`, its `.claude.json` lives inside the directory, and the
+placeholder is told to keep the variable: `--export-config-dir`.) For the
+`suspended` end state with go-tmux-saver's `claude-resume`, which takes no
+config dir, `~/.claude` is handled by typing it as `env -u
+CLAUDE_CONFIG_DIR claude-resume <id>`; a profile gets the placeholder.
+The same goes for the placeholder left in the source pane, and for
+`--from`, where the destination pane is on this machine.
 
 Where `claude` on the destination is claude-profile's launcher, `~/.claude`
 is reserved for Claude Desktop and a session put there could never be
@@ -520,10 +531,16 @@ here with `--from <host>` to inspect it locally).
   exception — any `git status` rewrites it on either machine — and once
   installed it is always the destination's, so changes staged on the
   source after a failed attempt do not reach the destination's index.
-- **A pane that exports another `CLAUDE_CONFIG_DIR`.** The placeholder
-  typed into the destination pane names the config dir only for a
-  profile. For `~/.claude` it relies on the pane's shell not exporting
-  `CLAUDE_CONFIG_DIR` for some other directory.
+- **The placeholder in the pane is the destination's installed
+  `claude-teleport`.** The command typed into a pane is found through that
+  pane's `PATH`, which need not be the helper a teleport talked to (a
+  bootstrapped helper lives in a cache directory). An installed
+  `claude-teleport` from before profiles accepts `--config-dir` without
+  acting on it, so the Claude it starts still follows the pane's own
+  `CLAUDE_CONFIG_DIR`; one without `--export-config-dir` (only typed when
+  the destination's environment sets `CLAUDE_CONFIG_DIR` to `~/.claude`)
+  stops with "unknown flag" in the pane and the start step fails. Install
+  the same version on both hosts.
 - **Profiles are found by directory name only.** `~/.claude` and every
   `~/.claude-NAME` holding a `.claude.json` or `.credentials.json` are
   searched; claude-profile's own `extra_profiles` / `ignore_profiles`
