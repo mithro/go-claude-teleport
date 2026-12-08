@@ -156,18 +156,50 @@ func TestContinueLeavesInstalledRepositoryFilesTheDestinationChanged(t *testing.
 // collision, not a settled entry: only what this job placed qualifies.
 func TestSettledNeverCoversAFileThisJobDidNotInstall(t *testing.T) {
 	m := &transfer.Manifest{Entries: []transfer.Entry{
-		{ID: 0, Dst: "/r/a", Category: session.CatRepo},
-		{ID: 1, Dst: "/r/b", Category: session.CatRepo},
-		{ID: 2, Dst: "/c/projects/p/x.jsonl", Category: session.CatSession},
-		{ID: 3, Dst: "/r/w/c", Category: session.CatWorktree},
+		{ID: 0, Dst: "/r/a", Category: session.CatRepo, SHA256: "h0"},
+		{ID: 1, Dst: "/r/b", Category: session.CatRepo, SHA256: "h1"},
+		{ID: 2, Dst: "/c/projects/p/x.jsonl", Category: session.CatSession, SHA256: "h2"},
+		{ID: 3, Dst: "/r/w/c", Category: session.CatWorktree, SHA256: "h3"},
+		{ID: 4, Dst: "/r/d", Category: session.CatRepo, SHA256: "h4-now"},
+		{ID: 5, Dst: "/r/e", Category: session.CatRepo, SHA256: "h5"},
+		{ID: 6, Dst: "/r/.git/index", Category: session.CatRepo, SHA256: "h6-now"},
+		{ID: 7, Dst: "/r/.git/worktrees/w/index", Category: session.CatRepo, SHA256: "h7-now"},
 	}}
-	st := map[int]transfer.Status{0: transfer.PresentDifferent, 1: transfer.PresentDifferent, 2: transfer.PresentDifferent, 3: transfer.PresentSame}
-	r := &runner{p: &Plan{InstalledIDs: []int{1, 2, 3}, SettledIDs: []int{1}}, j: &job.Journal{ID: sid}, logf: t.Logf}
+	st := map[int]transfer.Status{3: transfer.PresentSame}
+	for _, id := range []int{0, 1, 2, 4, 5, 6, 7} {
+		st[id] = transfer.PresentDifferent
+	}
+	p := &Plan{
+		InstalledIDs:    []int{1, 2, 3, 4, 5, 6, 7},
+		InstalledHashes: map[int]string{1: "h1", 2: "h2", 3: "h3", 4: "h4-then", 6: "h6-then", 7: "h7-then"},
+		SettledIDs:      []int{1, 6, 7},
+	}
+	r := &runner{p: p, j: &job.Journal{ID: sid}, logf: t.Logf}
 	got, err := r.settled(context.Background(), m, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || !got[1] {
-		t.Errorf("settled = %v, want only id 1 (0 was never installed by this job, 2 is a session file, 3 is unchanged)", got)
+	// 0 was never installed by this job; 2 is a session file; 3 is
+	// unchanged; 4 changed on the SOURCE since it was installed; 5 was
+	// installed by a version that recorded no hash. 6 and 7 are git index
+	// files: settled whatever the source's copy looks like now.
+	if len(got) != 3 || !got[1] || !got[6] || !got[7] {
+		t.Errorf("settled = %v, want ids 1, 6 and 7", got)
+	}
+}
+
+func TestIsGitIndex(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/r/.git/index":             true,
+		"/r/.git/worktrees/w/index": true,
+		"/r/index":                  false,
+		"/r/src/index":              false,
+		"/r/.git/index.lock":        false,
+		"/r/.git/modules/m/index":   false,
+		"/r/worktrees/w/index":      false,
+	} {
+		if got := isGitIndex(path); got != want {
+			t.Errorf("isGitIndex(%q) = %v, want %v", path, got, want)
+		}
 	}
 }
