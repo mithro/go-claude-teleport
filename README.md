@@ -273,9 +273,12 @@ what it installed elsewhere is removed.
 (`--config-dir DIR` for one only), `doctor` reports the profiles found
 locally and on the remote, and whether `claude` is claude-profile's
 launcher, and `compare-config` compares the session's own config dir with
-the same-named profile on the other machine, else its default
-(`--dest-profile` / `--dest-config-dir` to choose another; unlike a
-teleport it does not look for where the session already is).
+the one a teleport would choose on the other machine, by the order above
+(`--dest-profile` / `--dest-config-dir`, else — with `--session` — where
+the session already is there, else the same-named profile, else the
+default). Its first line names both directories and the reason
+(`comparing SRC here with DST on HOST (why)`; on stderr with `--json`), and
+a choice a teleport would refuse is refused the same way.
 
 ### Path mapping
 
@@ -386,7 +389,11 @@ the session's transcript is scanned for what it actually used:
 table on its own — without `--session` everything counts as used;
 `--dest-cwd` sets the working directory the *remote* side is inventoried
 under (project-scoped hooks/MCP servers are keyed by cwd — pass it when the
-project lives at a different path on the destination). `HOST` may also be
+project lives at a different path on the destination), and
+`--dest-profile NAME` / `--dest-config-dir DIR` choose the remote config
+dir when the default choice (the one a teleport would make, see
+[Profiles](#profiles-more-than-one-claude-config-dir)) is not the one to
+compare against. `HOST` may also be
 an absolute path to a local Claude config directory (`--dest-home` for its
 home), running the whole comparison locally. Nothing from the configuration
 is ever copied.

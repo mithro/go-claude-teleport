@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mithro/go-claude-teleport/internal/claudecfg"
+	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
 )
@@ -131,7 +132,15 @@ by cwd); it has no effect on the local branch above. Without it, the local
 cwd is reused for the remote side too: if the same project lives under a
 different path on the destination, this can report spurious project-scoped
 MCP-server drift purely from the path mismatch — pass --dest-cwd to compare
-against the project's actual path on the destination.`,
+against the project's actual path on the destination.
+
+A remote <host> may hold several Claude config dirs (claude-profile's
+~/.claude-NAME profiles). The one compared against is the one a teleport
+would put the session in: --dest-profile NAME or --dest-config-dir DIR if
+given, else (with --session) where that session already is on <host>, else
+the profile named like the local one, else the host's default. The first
+line of output names both directories and the reason; with --json it goes
+to stderr. A choice a teleport would refuse is refused here as well.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
@@ -212,7 +221,7 @@ against the project's actual path on the destination.`,
 	cmd.Flags().StringVar(&sel, "session", "", "session selector; limits blocking to what the session used")
 	cmd.Flags().StringVar(&destHome, "dest-home", "", "home directory for a local destination config dir")
 	cmd.Flags().StringVar(&destCwd, "dest-cwd", "", "cwd for the REMOTE inventory host (remote comparison only; default: reuse the local cwd)")
-	cmd.Flags().StringVar(&destProfile, "dest-profile", "", "claude-profile profile to compare against on a remote <host> (default: the one named like the local one, when it exists there)")
+	cmd.Flags().StringVar(&destProfile, "dest-profile", "", "claude-profile profile to compare against on a remote <host> (default: the one a teleport would choose)")
 	cmd.Flags().StringVar(&destConfigDir, "dest-config-dir", "", "Claude config dir to compare against on a remote <host>")
 	cmd.Flags().BoolVar(&allowDrift, "allow-config-drift", false, "downgrade blocking drift to warnings")
 	remoteFlags(cmd, &via, &opts)
@@ -230,9 +239,8 @@ against the project's actual path on the destination.`,
 //
 // Each side is one Claude config dir. Locally it is the session's own
 // (with --session; it may live in any profile), else the environment's.
-// On the host it is --dest-profile / --dest-config-dir, else the profile
-// named like the local one when the host has it — the one a teleport
-// would choose — else the host's default.
+// On the host it is the one a teleport would choose, for the same reasons
+// (orchestrate.ChooseDestConfigDir); the output names both and the reason.
 func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []string, sel, destCwd, destProfile, destConfigDir string, allowDrift bool) error {
 	ctx := cmd.Context()
 	p, err := a.resolvePaths()
@@ -275,28 +283,53 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 	if ri := rc.Info(); ri.Version != localInfo.Version {
 		return fail(ExitUnreachable, "claude-teleport version mismatch: here %s, %s %s — install the same version on both hosts", localInfo.Version, host, ri.Version)
 	}
-	remoteDir := destConfigDir
-	remoteProfiles := rc.Info().Profiles
-	switch {
-	case destProfile != "":
-		pr, ok := session.FindProfile(remoteProfiles, destProfile)
-		if !ok {
-			return Exit(ExitRefused, "%s has no profile %q (profiles there: %s)", host, destProfile, session.ProfileLabels(remoteProfiles))
-		}
-		remoteDir = pr.Dir
-	case remoteDir == "":
-		if name := session.ProfileName(p.Home, p.ConfigDir); name != session.DefaultProfile {
-			if pr, ok := session.FindProfile(remoteProfiles, name); ok {
-				remoteDir = pr.Dir
-			}
+	if destConfigDir != "" && !filepath.IsAbs(destConfigDir) {
+		return Exit(ExitUsage, "--dest-config-dir must be absolute, got %q", destConfigDir)
+	}
+	// The config dir a teleport to this host would use, chosen the same
+	// way (orchestrate.ChooseDestConfigDir): asked for, else where the
+	// session already is there, else the same-named profile, else the
+	// host's default. What a teleport would refuse is refused here too,
+	// with the same words — the comparison would otherwise be against a
+	// directory no teleport ends up in.
+	ri := rc.Info()
+	choice := orchestrate.DestChoice{
+		Host: ri.Hostname, Home: ri.Home, Profiles: ri.Profiles, Launcher: ri.ClaudeIsProfileLauncher,
+		Default:       rc.Paths().ConfigDir,
+		SourceProfile: session.ProfileName(p.Home, p.ConfigDir),
+		DestProfile:   destProfile, DestConfigDir: destConfigDir,
+	}
+	if choice.Host == "" {
+		choice.Host = host
+	}
+	if s != nil {
+		choice.SessionID = s.ID
+		if choice.Located, err = rc.LocateSession(ctx, s.ID); err != nil {
+			return Exit(ExitFailed, "%s: locate session %s: %v", host, s.ID.Short(), err)
 		}
 	}
-	if remoteDir != "" && filepath.Clean(remoteDir) != filepath.Clean(rc.Paths().ConfigDir) {
+	remoteDir, why, err := orchestrate.ChooseDestConfigDir(choice)
+	if err != nil {
+		var re *orchestrate.RefusedError
+		if errors.As(err, &re) {
+			return Exit(ExitRefused, "a teleport to %s would be refused: %s", host, re.Reason)
+		}
+		return Exit(ExitFailed, "%v", err)
+	}
+	if filepath.Clean(remoteDir) != filepath.Clean(rc.Paths().ConfigDir) {
 		if err := rc.UseConfigDir(ctx, filepath.Clean(remoteDir)); err != nil {
 			return Exit(ExitRefused, "%s: %v", host, err)
 		}
 	}
-	a.logf("comparing %s here with %s on %s", p.ConfigDir, rc.Paths().ConfigDir, host)
+	// Which two directories were compared, and why that one over there:
+	// above the table, or on stderr when stdout is the JSON report.
+	compared := fmt.Sprintf("comparing %s here with %s on %s (%s)",
+		orchestrate.DescribeDir(p.Home, p.ConfigDir), orchestrate.DescribeDir(ri.Home, rc.Paths().ConfigDir), host, why)
+	if a.json() {
+		fmt.Fprintln(a.stderr, compared)
+	} else {
+		fmt.Fprintln(a.stdout, compared)
+	}
 	dst, err := rc.InventoryHost(ctx, dstCwd, rc.Info().ClaudeVersion)
 	if err != nil {
 		return Exit(ExitFailed, "%s inventory: %v", host, err)
