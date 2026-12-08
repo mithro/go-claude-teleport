@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -163,7 +165,7 @@ func TestProfileSourceFindsTheToolAndAsksOnce(t *testing.T) {
 	home := t.TempDir()
 
 	t.Setenv("PATH", t.TempDir())
-	absent := ProfileSource(home, []string{"HOME=" + home})
+	absent := ProfileSource(context.Background(), home, []string{"HOME=" + home})
 	if l := absent.Listing(); l.FromTool || l.Warning != "" || l.Tool != "" {
 		t.Errorf("no claude-profile must be no listing and no warning: %+v", l)
 	}
@@ -177,7 +179,7 @@ func TestProfileSourceFindsTheToolAndAsksOnce(t *testing.T) {
 	// Only the fake is on this process's PATH, so Hello below finds no
 	// other program either; the tool itself gets a PATH with cat in it.
 	t.Setenv("PATH", filepath.Dir(tool))
-	src := ProfileSource(home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"})
+	src := ProfileSource(context.Background(), home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"})
 	if _, err := os.Stat(calls); err == nil {
 		t.Fatal("the tool was run before anything needed the list")
 	}
@@ -208,7 +210,7 @@ func TestProfileSourceFindsTheToolAndAsksOnce(t *testing.T) {
 	// and spawn) asks nobody, though the tool is right there on PATH.
 	profileToolOff = "1"
 	t.Cleanup(func() { profileToolOff = "" })
-	if l := ProfileSource(home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}).Listing(); l.FromTool || l.Tool != "" || l.Warning != "" {
+	if l := ProfileSource(context.Background(), home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}).Listing(); l.FromTool || l.Tool != "" || l.Warning != "" {
 		t.Errorf("profileToolOff: %+v", l)
 	}
 	if raw, _ := os.ReadFile(calls); strings.Count(string(raw), "call") != 1 {
@@ -481,8 +483,10 @@ func TestAnEndpointAtAHiddenDefault(t *testing.T) {
 	if got := session.ProfileLabels(hi.Profiles); got != "work" {
 		t.Errorf("hello profiles = %s, want only work: default is hidden", got)
 	}
-	if located, err := l.LocateSession(ctx, session.ID(sid)); err != nil || len(located) != 0 {
-		t.Errorf("a hidden default was searched: %+v %v", located, err)
+	// The one question that does look there: would a copy elsewhere be a
+	// second one? A plain `claude --resume` in ~/.claude finds this one.
+	if located, err := l.LocateSession(ctx, session.ID(sid)); err != nil || len(located) != 1 || located[0].Dir != p.ConfigDir {
+		t.Errorf("the fork check must see a copy in a hidden default: %+v %v", located, err)
 	}
 	if rows, err := l.ListSessions(ctx); err != nil || len(rows) != 0 {
 		t.Errorf("a hidden default's sessions were listed: %d %v", len(rows), err)
@@ -500,6 +504,13 @@ func TestAnEndpointAtAHiddenDefault(t *testing.T) {
 	hi, _ = l.Hello(ctx)
 	if got := session.ProfileLabels(hi.Profiles); got != "default, work" {
 		t.Errorf("hello profiles once ~/.claude was named = %s", got)
+	}
+	// Named, it is the endpoint's own for every op, not only those two.
+	if s, err := l.ResolveSession(ctx, session.Selector{ID: session.ID(sid)}); err != nil || s.Paths.ConfigDir != p.ConfigDir {
+		t.Errorf("resolve in the named ~/.claude: %v", err)
+	}
+	if rows, err := l.ListSessions(ctx); err != nil || len(rows) != 1 {
+		t.Errorf("sessions of the named ~/.claude: %d rows, %v", len(rows), err)
 	}
 	if located, err := l.LocateSession(ctx, session.ID(sid)); err != nil || len(located) != 1 || located[0].Dir != p.ConfigDir {
 		t.Errorf("located %+v %v, want the named ~/.claude", located, err)
@@ -555,4 +566,82 @@ func TestNewClientRelaysTheHelpersWarning(t *testing.T) {
 		defer mu.Unlock()
 		t.Errorf("the helper's warning was not relayed; logged: %q", logged)
 	}
+}
+
+// waitGone waits for the processes whose ids are in file (n of them) to be
+// gone, and kills any that is not, so that a failure leaves nothing behind.
+func waitGone(t *testing.T, file string, n int) {
+	t.Helper()
+	var fields []string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		raw, _ := os.ReadFile(file)
+		if fields = strings.Fields(string(raw)); len(fields) == n {
+			break
+		}
+	}
+	if len(fields) != n {
+		t.Fatalf("fixture: want %d pids, got %q", n, fields)
+	}
+	for _, f := range fields {
+		pid, err := strconv.Atoi(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for !gone(pid) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !gone(pid) {
+			t.Errorf("process %d of the tool is still running", pid)
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+// A command that is cancelled (Ctrl-C in a teleport that handles the
+// signal) does not wait out the tool's ten seconds: the tool and what it
+// started are killed at once.
+func TestListProfilesStopsWhenTheCommandIsCancelled(t *testing.T) {
+	pids := filepath.Join(t.TempDir(), "pids")
+	tool := fakeProfileTool(t, "sleep 300 &\necho $! >> '"+pids+"'\necho $$ >> '"+pids+"'\nwait")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start := time.Now()
+	got := ListProfiles(ctx, tool, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("a cancelled command waited %s for the tool", d)
+	}
+	if got.FromTool || !strings.Contains(got.Warning, "was interrupted") {
+		t.Errorf("listing = %+v", got)
+	}
+	waitGone(t, pids, 2)
+}
+
+// The tool is in a session of its own, so a signal that ends this process
+// does not reach it. The kernel kills it instead (Linux): a hung
+// claude-profile does not outlive the claude-teleport that asked it. The
+// "claude-teleport" here is this test binary run again, and killed.
+func TestListProfilesToolDiesWithTheProcessThatAskedIt(t *testing.T) {
+	if tool := os.Getenv("TELEPORT_TEST_HUNG_TOOL"); tool != "" {
+		ListProfiles(context.Background(), tool, os.Getenv("HOME"), []string{"PATH=/usr/bin:/bin"})
+		return
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("the parent-death signal is Linux's")
+	}
+	pids := filepath.Join(t.TempDir(), "pids")
+	tool := fakeProfileTool(t, "echo $$ >> '"+pids+"'\nexec sleep 300")
+	cmd := osexec.Command(os.Args[0], "-test.run=^TestListProfilesToolDiesWithTheProcessThatAskedIt$")
+	cmd.Env = append(os.Environ(), "TELEPORT_TEST_HUNG_TOOL="+tool)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if raw, _ := os.ReadFile(pids); len(strings.Fields(string(raw))) == 1 {
+			break
+		}
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+	waitGone(t, pids, 1)
 }
