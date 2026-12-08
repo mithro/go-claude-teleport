@@ -25,9 +25,12 @@ const profilePrefix = ".claude-"
 // so everything that locates, installs or resumes a session has to know
 // which. This type crosses the wire in remote.HostInfo.
 type Profile struct {
-	// Name is "default" for $HOME/.claude, the part after ".claude-" for a
-	// ~/.claude-NAME directory, and "" for a config dir that follows
-	// neither convention (one named only by CLAUDE_CONFIG_DIR).
+	// Name is what claude-profile on that host calls the directory, when
+	// it was asked (ProfileListing): "default" for $HOME/.claude, NAME for
+	// ~/.claude-NAME, the key of an extra_profiles entry for a directory
+	// anywhere else. Without claude-profile it is "default" or the part
+	// after ".claude-". "" for a config dir that is no profile (one named
+	// only by CLAUDE_CONFIG_DIR).
 	Name string `json:"name"`
 	Dir  string `json:"dir"`
 	// Default marks $HOME/.claude. With claude-profile installed it is
@@ -61,7 +64,11 @@ func (p Profile) Label() string {
 // DefaultConfigDir is $HOME/.claude.
 func DefaultConfigDir(home string) string { return filepath.Join(home, ".claude") }
 
-// ProfileName is the Profile.Name of dir on a host whose home is home.
+// ProfileName is the name the naming pattern alone gives dir on a host
+// whose home is home. A host's claude-profile can say otherwise — a
+// directory anywhere under a name of its own, a ~/.claude-NAME that is no
+// profile — so this is the answer only where nobody could ask it: use
+// Paths.Profile on the host itself and NameOfDir for another host's.
 func ProfileName(home, dir string) string {
 	dir = filepath.Clean(dir)
 	if dir == DefaultConfigDir(home) {
@@ -84,10 +91,11 @@ func ProfileName(home, dir string) string {
 // are not config dirs. Only existence is checked: neither file is ever
 // read here (the credentials file must not be).
 //
-// claude-profile's own config can name further directories
-// (extra_profiles) and hide some (ignore_profiles); this does not read
-// that file. A directory outside ~/.claude-NAME is reachable the way it
-// always was, by naming it with CLAUDE_CONFIG_DIR or --config-dir.
+// This is the naming pattern only, for a host that has no claude-profile
+// to ask (or one that could not be used). claude-profile's configuration
+// can name further directories (extra_profiles) and hide some
+// (ignore_profiles); where it is installed its own list is used instead
+// (Paths.discovered).
 func DiscoverProfiles(home string) []Profile {
 	out := []Profile{{Name: DefaultProfile, Dir: DefaultConfigDir(home), Default: true, Real: realDir(DefaultConfigDir(home))}}
 	if home == "" {
@@ -118,6 +126,33 @@ func DiscoverProfiles(home string) []Profile {
 func isFile(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && fi.Mode().IsRegular()
+}
+
+// NameOfDir is the name of the config dir dir on a host, going by the
+// list of profiles that host reported (HostInfo.Profiles): the host asked
+// its own claude-profile, and this side cannot. Listed under two names,
+// the naming pattern's wins, else the first. A directory the list does
+// not have at all (a list from before it was used, or no list) is named
+// by the pattern.
+func NameOfDir(profiles []Profile, home, dir string) string {
+	dir = filepath.Clean(dir)
+	conv := ProfileName(home, dir)
+	name, listed := "", false
+	for _, p := range profiles {
+		if filepath.Clean(p.Dir) != dir {
+			continue
+		}
+		if p.Name == conv {
+			return conv
+		}
+		if !listed {
+			name, listed = p.Name, true
+		}
+	}
+	if listed {
+		return name
+	}
+	return conv
 }
 
 // FindProfile returns the profile called name.
@@ -170,24 +205,120 @@ func (p Paths) WithConfigDir(dir string) Paths {
 	return q
 }
 
-// Profile describes p's own config dir.
+// discovered lists this host's profiles, and says whether the list is
+// claude-profile's own (fromTool) or the naming pattern's.
+//
+// claude-profile's list is taken as it is — its names, its directories,
+// what it left out — with one addition: $HOME/.claude when it does not
+// exist yet. claude-profile lists only what is there; here it is a
+// destination all the same, the place a Claude started without
+// CLAUDE_CONFIG_DIR will use. A $HOME/.claude that DOES exist and is not
+// in the list was left out on purpose (ignore_profiles) and stays out.
+func (p Paths) discovered() (found []Profile, fromTool bool) {
+	l := p.Profiles.Listing()
+	if !l.FromTool {
+		return DiscoverProfiles(p.Home), false
+	}
+	def := DefaultConfigDir(p.Home)
+	hasDefault := false
+	for _, pr := range l.Profiles {
+		hasDefault = hasDefault || filepath.Clean(pr.Dir) == def
+	}
+	if fi, err := os.Stat(def); !hasDefault && (err != nil || !fi.IsDir()) {
+		found = append(found, Profile{Name: DefaultProfile, Dir: def, Default: true})
+	}
+	found = append(found, l.Profiles...)
+	for i := range found {
+		found[i].Real = realDir(found[i].Dir)
+	}
+	return found, true
+}
+
+// Profile describes p's own config dir, under the name this host gives it.
 func (p Paths) Profile() Profile {
-	return Profile{Name: ProfileName(p.Home, p.ConfigDir), Dir: p.ConfigDir, Default: filepath.Clean(p.ConfigDir) == DefaultConfigDir(p.Home), Real: realDir(p.ConfigDir)}
+	found, fromTool := p.discovered()
+	return p.profileAmong(found, fromTool)
+}
+
+// profileAmong is Profile given the host's discovered profiles.
+//
+// Without claude-profile the name is the naming pattern's. With it, the
+// name is the one its list has the directory under; under two (an
+// extra_profiles entry for a ~/.claude-NAME that is a profile anyway), the
+// pattern's wins, else the first. A directory that is NOT in its list is
+// p's own only because something named it outright — CLAUDE_CONFIG_DIR or
+// --config-dir — and then:
+//   - one Claude Code has already used has no name: claude-profile saw it
+//     and does not call it a profile (ignore_profiles, a name no profile
+//     may have, a name extra_profiles gave to another directory);
+//   - one not used yet gets the pattern's name, unless the list has that
+//     name for a different directory: a ~/.claude-NAME made a moment ago
+//     is NAME.
+//
+// A name is what the other host matches on, so a directory is not given
+// one its own host would not recognise.
+func (p Paths) profileAmong(found []Profile, fromTool bool) Profile {
+	dir := filepath.Clean(p.ConfigDir)
+	out := Profile{Dir: p.ConfigDir, Default: dir == DefaultConfigDir(p.Home), Real: realDir(p.ConfigDir)}
+	conv := ProfileName(p.Home, dir)
+	if !fromTool || out.Default {
+		out.Name = conv
+		return out
+	}
+	listed := false
+	for _, f := range found {
+		if filepath.Clean(f.Dir) != dir {
+			continue
+		}
+		if f.Name == conv {
+			out.Name = conv
+			return out
+		}
+		if !listed {
+			out.Name, listed = f.Name, true
+		}
+	}
+	if listed || usedConfigDir(dir) {
+		return out
+	}
+	if _, taken := FindProfile(found, conv); !taken {
+		out.Name = conv
+	}
+	return out
+}
+
+// usedConfigDir reports whether dir is a directory that Claude Code has
+// used as a config dir: it holds a .claude.json or a .credentials.json
+// (claude-profile's test, and DiscoverProfiles'). Existence only.
+func usedConfigDir(dir string) bool {
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return false
+	}
+	return isFile(filepath.Join(dir, ".claude.json")) || isFile(filepath.Join(dir, ".credentials.json"))
 }
 
 // AllProfiles is every config dir this host is known to have: p's own
 // first — it is the one the environment (or --config-dir) named, and may
-// follow no convention at all — then the discovered ones.
+// follow no convention at all — then the discovered ones: claude-profile's
+// own list where the host has it, else the naming pattern's.
+//
+// p's own is listed even when claude-profile hides it (ignore_profiles):
+// it was named outright, and hiding is about what gets searched and
+// offered unasked.
 //
 // A directory reachable under two names (~/.claude a symlink to
-// ~/.claude-work, say) is listed under both: each name has to stay
-// usable. Whatever COUNTS sessions goes through DistinctPaths instead.
+// ~/.claude-work, or an extra_profiles entry for a directory that is a
+// profile already) is listed under both: each name has to stay usable.
+// Whatever COUNTS sessions goes through DistinctPaths instead.
 func (p Paths) AllProfiles() []Profile {
-	out := []Profile{p.Profile()}
-	for _, pr := range DiscoverProfiles(p.Home) {
-		if filepath.Clean(pr.Dir) != filepath.Clean(p.ConfigDir) {
-			out = append(out, pr)
+	found, fromTool := p.discovered()
+	own := p.profileAmong(found, fromTool)
+	out := []Profile{own}
+	for _, pr := range found {
+		if filepath.Clean(pr.Dir) == filepath.Clean(p.ConfigDir) && pr.Name == own.Name {
+			continue
 		}
+		out = append(out, pr)
 	}
 	return out
 }
@@ -220,20 +351,42 @@ func realDir(dir string) string {
 	return filepath.Clean(dir)
 }
 
-// AllPaths is AllProfiles as Paths, p itself first.
+// AllPaths is AllProfiles as Paths, p itself first, each directory once
+// (two names for one directory are one Paths).
 func (p Paths) AllPaths() []Paths {
 	profiles := p.AllProfiles()
+	seen := map[string]bool{}
 	out := make([]Paths, 0, len(profiles))
 	for _, pr := range profiles {
-		out = append(out, p.WithConfigDir(pr.Dir))
+		if dir := filepath.Clean(pr.Dir); !seen[dir] {
+			seen[dir] = true
+			out = append(out, p.WithConfigDir(pr.Dir))
+		}
 	}
 	return out
 }
 
-// KnownConfigDir reports whether dir is one of this host's config dirs
-// (AllProfiles). It is the gate on re-rooting an endpoint: the directory
-// arrives from the other host, and a destination that accepted any path
-// would let a source choose where "session files" get written.
+// KnownConfigDir reports whether dir is a config dir of this host that an
+// endpoint may be re-rooted at. It is the gate on re-rooting: the
+// directory arrives from the other host, and a destination that accepted
+// any path would let a source choose where "session files" get written.
+//
+// Known are:
+//   - the host's profiles (AllProfiles): p's own, and what claude-profile
+//     lists there — wherever the directory is — or, without it, what the
+//     naming pattern finds;
+//   - $HOME/.claude and any ~/.claude-NAME that Claude Code has used (it
+//     holds a .claude.json or a .credentials.json), even when
+//     claude-profile does not list it: one that ignore_profiles hides, or
+//     one whose name it does not accept.
+//
+// The second group is never searched and never offered; it is reached
+// only by somebody naming the directory outright (--dest-config-dir, or a
+// job that recorded it). Hiding a profile says what to look through, not
+// what the directory is: it is still a Claude config dir of this user's,
+// which is all this gate has ever asked, and it is exactly what was
+// accepted before claude-profile was asked anything. What stays refused
+// is everything else: ~/.ssh, a path the other host made up.
 func (p Paths) KnownConfigDir(dir string) bool {
 	dir = filepath.Clean(dir)
 	for _, pr := range p.AllProfiles() {
@@ -241,7 +394,12 @@ func (p Paths) KnownConfigDir(dir string) bool {
 			return true
 		}
 	}
-	return false
+	if dir == DefaultConfigDir(p.Home) {
+		return true
+	}
+	base := filepath.Base(dir)
+	return p.Home != "" && filepath.Dir(dir) == filepath.Clean(p.Home) &&
+		strings.HasPrefix(base, profilePrefix) && len(base) > len(profilePrefix) && usedConfigDir(dir)
 }
 
 // LocateSession lists the config dirs on this host that hold a transcript
