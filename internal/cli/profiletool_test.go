@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/version"
@@ -341,5 +342,45 @@ func TestSourceConfigDirFlag(t *testing.T) {
 	o, err := a.teleportOptions(f, []string{profA})
 	if err != nil || o.Direction != "from" || o.SourceConfigDir != "/home/bob/.claude" || o.DestConfigDir != "" {
 		t.Errorf("options = %+v, %v", o, err)
+	}
+}
+
+// Without claude-profile nothing is hidden, and a session id taken from
+// the process's own environment that has a transcript in two config dirs,
+// running in neither, is still refused with both named: being asked from
+// "inside" does not pick ~/.claude silently.
+func TestADuplicatedSessionFromTheOwnEnvironmentIsStillRefused(t *testing.T) {
+	home := t.TempDir()
+	def := filepath.Join(home, ".claude")
+	os.MkdirAll(def, 0o700)
+	work := profileDir(t, home, "work")
+	writeProfileTranscript(t, def, "/w/a", profA, "2026-01-01T00:00:00Z")
+	writeProfileTranscript(t, work, "/w/a", profA, "2026-01-01T00:00:00Z")
+	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux"), "CLAUDE_CODE_SESSION_ID=" + profA}
+	code, out, stderr := run(t, env, "inspect")
+	if code == ExitOK || !strings.Contains(stderr, "exists in 2 config dirs") || !strings.Contains(stderr, "--config-dir") {
+		t.Errorf("exit %d\n%s%s", code, out, stderr)
+	}
+}
+
+// A re-run of a job with another --source-config-dir says the job keeps
+// its own, like the destination flags.
+func TestContinueFlagsNotesAChangedSourceConfigDir(t *testing.T) {
+	stored := orchestrate.Options{Direction: "from", SourceConfigDir: "/home/bob/.claude-work"}
+	given := stored
+	given.SourceConfigDir = "/home/bob/.claude"
+	notes, updated, changed := continueFlags(stored, given, false)
+	if changed || updated.SourceConfigDir != stored.SourceConfigDir {
+		t.Errorf("the job must keep its source config dir: %+v", updated)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "--source-config-dir /home/bob/.claude:") || !strings.Contains(notes[0], "/home/bob/.claude-work and keeps it") {
+		t.Errorf("notes = %q", notes)
+	}
+	if notes, _, _ := continueFlags(stored, stored, false); len(notes) != 0 {
+		t.Errorf("the same directory is nothing to say: %q", notes)
+	}
+	given.SourceConfigDir = ""
+	if notes, _, _ := continueFlags(stored, given, false); len(notes) != 0 {
+		t.Errorf("an omitted flag is nothing to say: %q", notes)
 	}
 }
