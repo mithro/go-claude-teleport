@@ -392,7 +392,11 @@ Git
 
 The destination server is found by the source's socket *name*
 (`--tmux-socket` overrides it), then `default`, then the only live server
-under `/tmp/tmux-<uid>/`; otherwise preflight fails listing what it found.
+in tmux's socket directory; otherwise preflight fails listing what it found.
+That directory is where tmux itself keeps its sockets:
+`$TMUX_TMPDIR/tmux-<uid>/`, with `/tmp` for an unset `$TMUX_TMPDIR`. Sessions
+are looked for on every live server there, and on the one `$TMUX` names when
+that is somewhere else (a server started with `-S`).
 **A server is never started.** The window goes into the source's session
 group (created as `new-session -d` if absent), with the same window name
 and `automatic-rename` setting. The source pane's scrollback is replayed
@@ -509,6 +513,10 @@ here with `--from <host>` to inspect it locally).
 
 ## Caveats / known limitations
 
+- **`$TMUX_TMPDIR` is read the way tmux reads it**, as the parent of
+  `tmux-<uid>/`. Earlier builds took it for the socket directory itself, and
+  so found none of the servers of a user who sets it. Nothing changes when
+  it is unset. Both ends of a teleport read their own.
 - **Staged deletions do not travel.** Only staged blobs and dirty
   working-tree files are sent; a `git rm --cached` on the source is not
   replayed on the destination.
