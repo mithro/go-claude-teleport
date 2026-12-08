@@ -143,9 +143,10 @@ func Build(ctx context.Context, jobID string, id session.ID, srcHost, dstHost st
 // file-history/<id>/**, tasks/<id>/**, session-env/<id>/**), or rel IS
 // the sidecar directory itself ("<id>" with nothing after it). It does NOT
 // cover "todos/<id>-agent-*.json": the id is followed by "-" there, so
-// todo files are never fast-forwarded. This is keyed off the session id, not a projects/-prefix
-// heuristic, so it does not false-positive on another session's file that
-// merely lives alongside it in the same project directory.
+// todo files are never fast-forwarded. This is keyed off the session id,
+// not a projects/-prefix heuristic, so it does not false-positive on
+// another session's file that merely lives alongside it in the same
+// project directory.
 func ffAllowed(rel string, id session.ID) bool {
 	sid := string(id)
 	if sid == "" {

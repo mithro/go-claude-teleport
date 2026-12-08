@@ -574,6 +574,14 @@ here with `--from <host>` to inspect it locally).
   (`--export-config-dir`) prints "unknown flag", which the start step
   recognises: it fails at once and says the installed version is older.
   Install the same version on both hosts.
+- **An old config dir that is no longer recognised as one.** After a
+  followed move, `abandon --delete-destination-files` is refused ("is not
+  a Claude config dir", nothing deleted, on every retry) when the
+  directory the session was moved out of still exists but no longer holds
+  a `.claude.json` or `.credentials.json` — which is how config dirs are
+  recognised. Either remove the leftover directory altogether (a
+  directory that is gone does not stop the clean-up) or put an empty
+  `.claude.json` (`{}`) back in it, then re-run the command.
 - **`CLAUDE_CONFIG_DIR=~/.claude` exported only in an interactive rc
   file.** The helper does not see it, so the session's project entry
   (trust, project-scoped MCP servers) is merged into `~/.claude.json`,

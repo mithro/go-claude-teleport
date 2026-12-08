@@ -175,11 +175,11 @@ func (l *Local) RemoveJob(ctx context.Context, jobID string) error {
 // checked here before anything is looked at: the directory it says the
 // files came from must be one of this host's own config dirs (never a
 // repository or any other place a record could exist for) or no longer
-// exist at all, and no Claude may be running the session there — the caller has only checked the
-// directory this endpoint is rooted at. transfer.Moved says what is then
-// matched, and how narrowly. Whatever of the job's is still at the old
-// path — a move that left files behind — is removed by the ordinary rule:
-// that is where the job wrote them.
+// exist at all, and no Claude may be running the session there — the
+// caller has only checked the directory this endpoint is rooted at.
+// transfer.Moved says what is then matched, and how narrowly. Whatever of
+// the job's is still at the old path — a move that left files behind — is
+// removed by the ordinary rule: that is where the job wrote them.
 func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids []int, moved *transfer.Moved) ([]string, error) {
 	// The job id here names no directory (deletion is bounded by the
 	// manifest's own entries), but a manifest that carries one at all
