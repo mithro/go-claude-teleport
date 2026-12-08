@@ -536,7 +536,10 @@ record-equal, and a re-teleport reports that transcript as
 `present-different` rather than a fast-forward (`--force` applies, same
 session id only). A `.json` file the older version re-encoded is accepted
 as a fast-forward when it is the same document under JSON equality
-(`session.IsSameJSON`).
+(`session.IsSameJSON`). The same strictness applies to the merges of §7.5:
+a `sessions-index.json` or `.claude.json` with junk after its document now
+stops the teleport with a parse error naming the file, which is left
+untouched, instead of being silently rewritten without the junk.
 
 A final `.jsonl` line without a newline is not given one. If Claude Code
 then appends on the destination, its next record lands on that line — the
