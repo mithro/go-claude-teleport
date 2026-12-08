@@ -108,7 +108,7 @@ func (a *app) localClaudeVersion(s *session.Session) (string, error) {
 }
 
 func (a *app) compareConfigCmd() *cobra.Command {
-	var sel, destHome, destCwd string
+	var sel, destHome, destCwd, destProfile, destConfigDir string
 	var allowDrift bool
 	var via, opts []string
 	cmd := &cobra.Command{
@@ -140,7 +140,7 @@ against the project's actual path on the destination.`,
 			switch {
 			case !filepath.IsAbs(target):
 				// A hostname: dial it over the Plan 02 remote transport.
-				return a.compareConfigRemote(cmd, target, via, opts, sel, destCwd, allowDrift)
+				return a.compareConfigRemote(cmd, target, via, opts, sel, destCwd, destProfile, destConfigDir, allowDrift)
 			case statErr != nil && !errors.Is(statErr, fs.ErrNotExist):
 				// The path exists as far as the filesystem is concerned but Stat
 				// itself failed (permissions, a symlink loop, ...): surface that,
@@ -156,6 +156,10 @@ against the project's actual path on the destination.`,
 			s, cwd, usage, err := a.resolveSessionCwdUsage(sel)
 			if err != nil {
 				return err
+			}
+			// The session's own config dir: it may be in any profile.
+			if s != nil {
+				p = s.Paths
 			}
 			ver, err := a.localClaudeVersion(s)
 			if err != nil {
@@ -208,6 +212,8 @@ against the project's actual path on the destination.`,
 	cmd.Flags().StringVar(&sel, "session", "", "session selector; limits blocking to what the session used")
 	cmd.Flags().StringVar(&destHome, "dest-home", "", "home directory for a local destination config dir")
 	cmd.Flags().StringVar(&destCwd, "dest-cwd", "", "cwd for the REMOTE inventory host (remote comparison only; default: reuse the local cwd)")
+	cmd.Flags().StringVar(&destProfile, "dest-profile", "", "claude-profile profile to compare against on a remote <host> (default: the one named like the local one, when it exists there)")
+	cmd.Flags().StringVar(&destConfigDir, "dest-config-dir", "", "Claude config dir to compare against on a remote <host>")
 	cmd.Flags().BoolVar(&allowDrift, "allow-config-drift", false, "downgrade blocking drift to warnings")
 	remoteFlags(cmd, &via, &opts)
 	return cmd
@@ -221,15 +227,27 @@ against the project's actual path on the destination.`,
 // set, is the cwd the REMOTE InventoryHost call uses (the local branch's cwd
 // is unaffected); empty reuses the local cwd for both, per the Long text's
 // documented limitation.
-func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []string, sel, destCwd string, allowDrift bool) error {
+//
+// Each side is one Claude config dir. Locally it is the session's own
+// (with --session; it may live in any profile), else the environment's.
+// On the host it is --dest-profile / --dest-config-dir, else the profile
+// named like the local one when the host has it — the one a teleport
+// would choose — else the host's default.
+func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []string, sel, destCwd, destProfile, destConfigDir string, allowDrift bool) error {
 	ctx := cmd.Context()
 	p, err := a.resolvePaths()
 	if err != nil {
 		return err
 	}
-	_, cwd, usage, err := a.resolveSessionCwdUsage(sel)
+	if destProfile != "" && destConfigDir != "" {
+		return Exit(ExitUsage, "--dest-profile and --dest-config-dir are mutually exclusive")
+	}
+	s, cwd, usage, err := a.resolveSessionCwdUsage(sel)
 	if err != nil {
 		return err
+	}
+	if s != nil {
+		p = s.Paths
 	}
 	dstCwd := cwd
 	if destCwd != "" {
@@ -257,6 +275,28 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 	if ri := rc.Info(); ri.Version != localInfo.Version {
 		return fail(ExitUnreachable, "claude-teleport version mismatch: here %s, %s %s — install the same version on both hosts", localInfo.Version, host, ri.Version)
 	}
+	remoteDir := destConfigDir
+	remoteProfiles := rc.Info().Profiles
+	switch {
+	case destProfile != "":
+		pr, ok := session.FindProfile(remoteProfiles, destProfile)
+		if !ok {
+			return Exit(ExitRefused, "%s has no profile %q (profiles there: %s)", host, destProfile, session.ProfileLabels(remoteProfiles))
+		}
+		remoteDir = pr.Dir
+	case remoteDir == "":
+		if name := session.ProfileName(p.Home, p.ConfigDir); name != session.DefaultProfile {
+			if pr, ok := session.FindProfile(remoteProfiles, name); ok {
+				remoteDir = pr.Dir
+			}
+		}
+	}
+	if remoteDir != "" && filepath.Clean(remoteDir) != filepath.Clean(rc.Paths().ConfigDir) {
+		if err := rc.UseConfigDir(ctx, filepath.Clean(remoteDir)); err != nil {
+			return Exit(ExitRefused, "%s: %v", host, err)
+		}
+	}
+	a.logf("comparing %s here with %s on %s", p.ConfigDir, rc.Paths().ConfigDir, host)
 	dst, err := rc.InventoryHost(ctx, dstCwd, rc.Info().ClaudeVersion)
 	if err != nil {
 		return Exit(ExitFailed, "%s inventory: %v", host, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,6 +12,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/bootstrap"
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
+	"github.com/mithro/go-claude-teleport/internal/session"
 	"github.com/mithro/go-claude-teleport/internal/sshx"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 	"github.com/mithro/go-claude-teleport/internal/version"
@@ -55,10 +57,30 @@ func (a *app) localChecks() []check {
 	if err != nil {
 		return append(cs, check{"config dir", err.Error(), false})
 	}
-	if fi, err := os.Stat(paths.ProjectsDir()); err != nil || !fi.IsDir() {
-		cs = append(cs, check{"config dir", paths.ConfigDir + " has no projects/ (has Claude ever run here?)", false})
-	} else {
+	// A host with claude-profile keeps its sessions in ~/.claude-NAME and
+	// may never have used ~/.claude at all, so "this one config dir has no
+	// projects/" is only a failure when no config dir on the host has any.
+	profiles := paths.AllProfiles()
+	var used []string
+	for _, q := range paths.AllPaths() {
+		if fi, err := os.Stat(q.ProjectsDir()); err == nil && fi.IsDir() {
+			used = append(used, q.Profile().Label())
+		}
+	}
+	if fi, err := os.Stat(paths.ProjectsDir()); err == nil && fi.IsDir() {
 		cs = append(cs, check{"config dir", paths.ConfigDir, true})
+	} else if len(used) > 0 {
+		cs = append(cs, check{"config dir", paths.ConfigDir + " has no projects/, but other profiles do (see below)", true})
+	} else {
+		cs = append(cs, check{"config dir", paths.ConfigDir + " has no projects/ (has Claude ever run here?)", false})
+	}
+	if len(profiles) > 1 {
+		cs = append(cs, check{"profiles", fmt.Sprintf("%d config dirs: %s; with sessions: %s", len(profiles), session.ProfileLabels(profiles), strings.Join(used, ", ")), true})
+	}
+	if lp, err := pathLookup("claude"); err == nil {
+		if real, rerr := filepath.EvalSymlinks(lp); rerr == nil && filepath.Base(real) == "claude-profile" {
+			cs = append(cs, check{"claude launcher", lp + " is claude-profile: it starts each session in its profile and keeps " + session.DefaultConfigDir(paths.Home) + " for Claude Desktop", true})
+		}
 	}
 	if _, err := os.Stat(paths.GlobalJSON); err != nil {
 		cs = append(cs, check{"global json", paths.GlobalJSON + " absent (Claude has not run, or a different CLAUDE_CONFIG_DIR)", true})
@@ -159,6 +181,17 @@ func remoteChecks(ctx context.Context, ep remote.Endpoint, host string) ([]check
 	cs = append(cs, check{"remote claude", claudeDetail, hi.HasClaude && hi.ClaudeVersionErr == ""})
 	cs = append(cs, check{"remote tmux", fmt.Sprintf("present: %v", hi.HasTmux), true})
 	cs = append(cs, check{"remote claude-resume", fmt.Sprintf("present: %v; home %s; config %s", hi.HasClaudeResume, hi.Home, hi.ConfigDir), true})
+	// Which config dirs the host has, and whether a teleport can use its
+	// default one: claude-profile's launcher refuses to resume a session
+	// in ~/.claude, so a teleport to such a host needs a profile.
+	profDetail := fmt.Sprintf("%d: %s", len(hi.Profiles), session.ProfileLabels(hi.Profiles))
+	switch {
+	case hi.ClaudeIsProfileLauncher:
+		profDetail += "; `claude` there is claude-profile, so a teleport needs a profile other than default (same-named as the source's, or --dest-profile)"
+	case hi.HasClaudeProfile:
+		profDetail += "; claude-profile is installed"
+	}
+	cs = append(cs, check{"remote profiles", profDetail, true})
 	rows, lerr := ep.ListSessions(ctx)
 	sessDetail := fmt.Sprintf("%d listable", len(rows))
 	if lerr != nil {
