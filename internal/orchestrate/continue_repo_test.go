@@ -313,7 +313,7 @@ func TestAfterARepositoryStopWhatChangedOnTheDestinationIsKeptAndNamed(t *testin
 					write(t, filepath.Join(dir, "made-here.txt"), "made on the destination\n")
 					gitc(t, dir, "add", "made-here.txt")
 				},
-				index, "has a .git that is not a repository",
+				index, "has a .git that git cannot open as a repository",
 			},
 		} {
 			t.Run(name+" "+rel, func(t *testing.T) {

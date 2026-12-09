@@ -140,8 +140,12 @@ func DestStateOf(mainDir, worktreeDir, branch string) (*DestState, error) {
 // leaves when something in the repository changed on the destination after
 // the job installed it: only what is still as installed is deleted, and a
 // git directory without its HEAD and objects is not a repository any more.
-// It is not an internal error, and the user can act on it, so it names
-// what is there.
+// But it cannot tell that apart from an empty .git, a .git file pointing at
+// a git directory that is gone (a moved worktree, a broken submodule
+// checkout) or a repository whose HEAD was deleted, so it says what it may
+// be rather than what it is, and suggests nothing that loses data. It is
+// not an internal error, and the user can act on it, so it names what is
+// there.
 func remnantRefusal(mainDir string) error {
 	const show = 8
 	var files []string
@@ -166,7 +170,7 @@ func remnantRefusal(mainDir string) error {
 	case more > 0:
 		list += fmt.Sprintf(" and %d more", more)
 	}
-	return &RefuseError{Reason: fmt.Sprintf("destination %s has a .git that is not a repository — what is left when a teleport is abandoned with --delete-destination-files after files there changed, which are kept. It holds: %s. Look at them, move the directory away (or delete it), then teleport again", mainDir, list)}
+	return &RefuseError{Reason: fmt.Sprintf("destination %s has a .git that git cannot open as a repository (an empty .git, a .git file whose git directory is gone, a repository whose HEAD was deleted, ...). This is what an abandoned teleport leaves when `abandon --delete-destination-files` kept files that had changed there; if that is what this is, look at what is left, move the directory away, then teleport again; if it is not, repair the repository first. The directory holds: %s", mainDir, list)}
 }
 
 // worktreeDirExists reports whether worktreeDir is present. Only ENOENT
