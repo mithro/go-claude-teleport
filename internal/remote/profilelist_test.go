@@ -355,8 +355,11 @@ func TestAnEndpointWhoseClaudeProfileFailsFallsBack(t *testing.T) {
 	}
 }
 
-// gone reports whether the process pid no longer runs (a zombie waiting
-// for its parent does not run).
+// gone reports whether the process pid no longer runs. A process that has
+// exited stays in /proc until it is reaped: as a zombie (Z) while it waits
+// for its parent, then, while the parent (or the init or subreaper that
+// adopted it) reaps it, briefly as dead (X). Neither runs. A Z that later
+// reads X is the same dead process, not one that came back.
 func gone(pid int) bool {
 	if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
 		return true
@@ -366,8 +369,8 @@ func gone(pid int) bool {
 		return true
 	}
 	// "pid (comm) S ...": the state follows the last ')'.
-	rest := string(stat[strings.LastIndexByte(string(stat), ')')+1:])
-	return strings.HasPrefix(strings.TrimSpace(rest), "Z")
+	state := strings.TrimSpace(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+	return strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")
 }
 
 // When the tool's time is up, what it started goes with it: it runs in a
@@ -397,20 +400,7 @@ func TestListProfilesTimeoutKillsTheToolsChildren(t *testing.T) {
 	if len(fields) != 4 {
 		t.Fatalf("fixture: want 4 pids (child, grandchild, its shell, the tool), got %q", fields)
 	}
-	for _, f := range fields {
-		pid, err := strconv.Atoi(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		for !gone(pid) && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-		}
-		if !gone(pid) {
-			t.Errorf("process %d of the tool is still running after the timeout", pid)
-			syscall.Kill(pid, syscall.SIGKILL) // leave nothing behind
-		}
-	}
+	awaitGone(t, fields)
 }
 
 // claude-profile lists whatever extra_profiles holds. What is not a real,
@@ -582,18 +572,29 @@ func waitGone(t *testing.T, file string, n int) {
 	if len(fields) != n {
 		t.Fatalf("fixture: want %d pids, got %q", n, fields)
 	}
-	for _, f := range fields {
+	awaitGone(t, fields)
+}
+
+// awaitGone waits for each of the processes pids to be gone, and reports
+// and kills any that is still running after a generous deadline, so that a
+// failure leaves nothing behind. Each verdict rests on ONE look: a process
+// seen gone stays gone, and looking again only risks reading a /proc entry
+// that is half torn down.
+func awaitGone(t *testing.T, pids []string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for _, f := range pids {
 		pid, err := strconv.Atoi(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for !gone(pid) && time.Now().Before(deadline) {
+		for !gone(pid) {
+			if time.Now().After(deadline) {
+				t.Errorf("process %d of the tool is still running", pid)
+				syscall.Kill(pid, syscall.SIGKILL)
+				break
+			}
 			time.Sleep(20 * time.Millisecond)
-		}
-		if !gone(pid) {
-			t.Errorf("process %d of the tool is still running", pid)
-			syscall.Kill(pid, syscall.SIGKILL)
 		}
 	}
 }
