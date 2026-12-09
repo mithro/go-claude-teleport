@@ -112,6 +112,49 @@ func TestHideTmux(t *testing.T) {
 	}
 }
 
+// A test binary run again by one of its tests inherits the parent's
+// directory and keeps it: it makes none of its own to leave behind when
+// it is killed, and does not remove the parent's.
+func TestHideTmuxKeepsAParentsDirectory(t *testing.T) {
+	var parent string
+	for _, base := range append(bases(), os.TempDir()) {
+		if d, err := os.MkdirTemp(base, noTmuxPrefix); err == nil {
+			parent = d
+			break
+		}
+	}
+	if parent == "" {
+		t.Skip("nowhere to make a ct-no-tmux directory")
+	}
+	t.Cleanup(func() { os.Remove(parent) })
+	t.Setenv("TMUX_TMPDIR", parent)
+	restore := HideTmux()
+	if got := os.Getenv("TMUX_TMPDIR"); got != parent {
+		t.Errorf("TMUX_TMPDIR = %q, want the inherited %q", got, parent)
+	}
+	if !ownPath(parent) {
+		t.Errorf("the inherited %s is not counted as this binary's", parent)
+	}
+	restore()
+	if _, err := os.Stat(parent); err != nil {
+		t.Errorf("restore removed the parent's directory: %v", err)
+	}
+	if ownPath(parent) {
+		t.Errorf("%s still counts as ours after restore", parent)
+	}
+
+	// Anything else in $TMUX_TMPDIR is replaced.
+	for _, other := range []string{TempDir(t), filepath.Join(t.TempDir(), noTmuxPrefix+"x"), "/tmp"} {
+		os.Mkdir(other, 0o700)
+		t.Setenv("TMUX_TMPDIR", other)
+		restore := HideTmux()
+		if got := os.Getenv("TMUX_TMPDIR"); got == other || !strings.HasPrefix(filepath.Base(got), noTmuxPrefix) {
+			t.Errorf("with TMUX_TMPDIR=%s, HideTmux left %q", other, got)
+		}
+		restore()
+	}
+}
+
 func TestTmuxHiddenRefusals(t *testing.T) {
 	mine := TempDir(t)
 	uid := os.Getuid()

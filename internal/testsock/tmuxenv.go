@@ -44,9 +44,21 @@ const noTmuxPrefix = "ct-no-tmux-"
 // also removes what such runs left behind in the directory it uses: this
 // user's empty ct-no-tmux-* directories more than a day old, with rmdir,
 // which removes nothing that has anything in it.
+//
+// A test binary started by another one (a test that runs itself again, as
+// a child to kill) inherits the parent's directory in $TMUX_TMPDIR and
+// keeps it rather than making one of its own, which it would leave behind
+// when it is killed. The parent removes it.
 func HideTmux() (restore func()) {
 	os.Unsetenv("TMUX")
 	os.Unsetenv("TMUX_PANE")
+	if d := inheritedNoTmux(); d != "" {
+		if ownPath(d) {
+			return func() {}
+		}
+		own(d)
+		return func() { disown(d) }
+	}
 	var dir string
 	var errs []string
 	for _, base := range append(bases(), os.TempDir()) {
@@ -68,6 +80,32 @@ func HideTmux() (restore func()) {
 		os.RemoveAll(dir)
 		disown(dir)
 	}
+}
+
+// inheritedNoTmux is $TMUX_TMPDIR when it is a directory HideTmux made in
+// another process: named ct-no-tmux-*, directly in one of the places
+// HideTmux makes them, a real directory (not a link) of this user's with
+// mode 0700. Otherwise "".
+func inheritedNoTmux() string {
+	d := os.Getenv("TMUX_TMPDIR")
+	if d == "" || !filepath.IsAbs(d) || !strings.HasPrefix(filepath.Base(d), noTmuxPrefix) {
+		return ""
+	}
+	d = filepath.Clean(d)
+	inBase := false
+	for _, base := range append(bases(), filepath.Clean(os.TempDir())) {
+		if filepath.Dir(d) == base {
+			inBase = true
+		}
+	}
+	info, err := os.Lstat(d)
+	if !inBase || err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return ""
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		return ""
+	}
+	return d
 }
 
 // removeStaleNoTmux removes this user's empty ct-no-tmux-* directories in
