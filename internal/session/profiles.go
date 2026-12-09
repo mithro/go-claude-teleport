@@ -595,9 +595,9 @@ func ResolveAcrossIn(base Paths, all []Paths, sel Selector, probe PaneProbe) (*S
 	if len(running) == 1 {
 		return running[0], nil
 	}
-	// The same words on either side of a teleport: this host may be the
+	// The same words whether the command runs here or this host is the
 	// source of a --from, where --config-dir names the other machine's.
-	return nil, fmt.Errorf("session %s exists in %d config dirs (%s); choose one with --config-dir DIR on that machine itself (--source-config-dir DIR when it is the source of a --from), or remove the stale copy", hits[0].ID, len(hits), strings.Join(where, ", "))
+	return nil, fmt.Errorf("session %s exists in %d config dirs (%s); choose one with --config-dir DIR (or --source-config-dir DIR when this host is the source of a --from), or remove the stale copy", hits[0].ID, len(hits), strings.Join(where, ", "))
 }
 
 // pathLabels names the config dirs of all for a message.
