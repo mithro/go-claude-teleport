@@ -38,11 +38,15 @@ Session selector (<session>), in order of resolution:
   4. <tmux-session> <window> (window by index or name): the pane's running
      Claude or its placeholder identifies the session
 With --from, selection runs on the remote (the source) with the same rules.
-Every profile on the source is searched. A config dir can also be named,
-which is the way to one that is not searched by itself (a ~/.claude that
-claude-profile hides): with --to, --config-dir DIR (only it is searched);
-with --from, --source-config-dir DIR (--config-dir is then this machine's,
-where the session goes).
+The session is looked for in every profile on the source. A ~/.claude that
+claude-profile hides is not searched, except by a command run from inside
+the session itself (it looks in its own config dir). To reach a config dir
+that is not searched, or to pick one copy of a session that is in several,
+name the source's config dir:
+  with --to    --config-dir DIR: only DIR is searched
+  with --from  --source-config-dir DIR: DIR is searched as well, and a
+               copy there is the one taken; --config-dir then names this
+               machine's config dir, where the session goes
 
 Profiles (claude-profile, or any CLAUDE_CONFIG_DIR): the destination config
 dir is --dest-profile/--dest-config-dir if given, else where the session
@@ -69,7 +73,8 @@ Options:
                           unless claude there is claude-profile)
   --source-config-dir DIR with --from: the config dir on the source host
                           the session is in (for one it does not search
-                          by itself: a ~/.claude claude-profile hides)
+                          by itself: a ~/.claude claude-profile hides;
+                          or to pick one of several copies)
   --state auto|running|suspended|idle
                           destination end state; auto preserves the source state
   --allow-config-drift    turn blocking configuration drift into warnings

@@ -141,11 +141,19 @@ With `--from`, selection runs on the remote machine with the same rules.
 The session is looked for in **every** profile on the source (see
 [Profiles](#profiles-more-than-one-claude-config-dir)), so
 `CLAUDE_CONFIG_DIR` does not have to be set to teleport a session that
-lives in a profile. A config dir can also be named, which is the way to
-one that is not searched by itself (a `~/.claude` that claude-profile
-hides there): with `--to`, `--config-dir DIR`, and then only it is
-searched; with `--from`, `--source-config-dir DIR` — `--config-dir` is
-then this machine's, where the session goes.
+lives in a profile. A `~/.claude` that claude-profile hides is not
+searched, except by a command run from inside the session itself, which
+looks in its own config dir.
+
+To reach a config dir that is not searched, or to pick one copy of a
+session that is in several, name the source's config dir:
+
+- with `--to` (the source is this machine): `--config-dir DIR`, and then
+  only DIR is searched;
+- with `--from` (the source is the other machine): `--source-config-dir
+  DIR`, which is searched as well as the profiles there, and a copy in it
+  is the one taken. `--config-dir` then names this machine's config dir,
+  where the session goes.
 
 ### Options
 
@@ -157,7 +165,7 @@ then this machine's, where the session goes.
 | `--map SRC=DST` | extra absolute path prefix rewrite, repeatable |
 | `--dest-profile NAME` | put the session in the destination's profile NAME, as `claude-profile list` names it there (`~/.claude-NAME`, or a directory its `extra_profiles` gives that name; `default` is `~/.claude`) |
 | `--dest-config-dir DIR` | the same, naming the destination config dir itself (absolute; must already be a config dir there: a profile, or `~/.claude`, or a `~/.claude-NAME` Claude Code has used) |
-| `--source-config-dir DIR` | with `--from` only: the config dir on the source host the session is in (absolute; must already be a config dir there). Needed only for one the source does not search by itself, such as a `~/.claude` its claude-profile hides. With `--to` the source is this machine: use `--config-dir` |
+| `--source-config-dir DIR` | with `--from` only: the config dir on the source host the session is in (absolute; must already be a config dir there). Needed only for one the source does not search by itself, such as a `~/.claude` its claude-profile hides, or to pick one copy of a session that is in several config dirs there. With `--to` the source is this machine: use `--config-dir` |
 | `--state auto\|running\|suspended\|idle` | destination end state; `auto` (default) preserves the source state |
 | `--allow-config-drift` | turn blocking configuration drift into warnings |
 | `--force` | allow non-fast-forward replacement of an existing copy of *this* session |
