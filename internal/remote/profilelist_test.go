@@ -355,22 +355,101 @@ func TestAnEndpointWhoseClaudeProfileFailsFallsBack(t *testing.T) {
 	}
 }
 
-// gone reports whether the process pid no longer runs. A process that has
-// exited stays in /proc until it is reaped: as a zombie (Z) while it waits
-// for its parent, then, while the parent (or the init or subreaper that
-// adopted it) reaps it, briefly as dead (X). Neither runs. A Z that later
-// reads X is the same dead process, not one that came back.
-func gone(pid int) bool {
-	if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
-		return true
+// procStat is what the process-group tests read of /proc/<pid>/stat.
+type procStat struct {
+	state byte   // R, S, D, Z, X, ...
+	pgrp  int    // process group
+	start string // start time, in clock ticks after boot (field 22)
+}
+
+// parseProcStat reads "pid (comm) state ppid pgrp … starttime …". comm may
+// hold spaces and ')', so the fields are counted from the LAST ')'.
+func parseProcStat(raw []byte) (procStat, bool) {
+	s := string(raw)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return procStat{}, false
 	}
-	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	f := strings.Fields(s[i+1:]) // f[0] is field 3, so field n is f[n-3]
+	if len(f) < 20 || len(f[0]) != 1 {
+		return procStat{}, false
+	}
+	pgrp, err := strconv.Atoi(f[2])
 	if err != nil {
-		return true
+		return procStat{}, false
 	}
-	// "pid (comm) S ...": the state follows the last ')'.
-	state := strings.TrimSpace(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-	return strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")
+	return procStat{state: f[0][0], pgrp: pgrp, start: f[19]}, true
+}
+
+// statReader reads /proc/<pid>/stat; procfsStat is the real one, and the
+// decisions below are tested with fakes.
+type statReader func(pid int) ([]byte, error)
+
+func procfsStat(pid int) ([]byte, error) {
+	return os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+}
+
+// toolProc is one process of the tool: its pid and the start time it had
+// when it was learned. A pid is reused once its process has been reaped;
+// the start time tells the process the test is about from whatever has
+// the number now, so the test neither waits on nor kills a stranger.
+type toolProc struct {
+	pid   int
+	start string
+}
+
+// learnToolProcs turns the pids a fake tool wrote (the tool itself, which
+// leads the group, first) into the processes to watch. The pids are read
+// after the tool was killed, so each must still be in the tool's group to
+// be believed: one already gone, or whose number already belongs to
+// another group, is not watched. A /proc entry that cannot be parsed is an
+// error, not a pass.
+func learnToolProcs(read statReader, pids []int) ([]toolProc, error) {
+	var out []toolProc
+	for _, pid := range pids {
+		raw, err := read(pid)
+		if err != nil {
+			continue // already gone
+		}
+		st, ok := parseProcStat(raw)
+		if !ok {
+			return nil, fmt.Errorf("process %d: cannot parse %q", pid, raw)
+		}
+		if st.pgrp != pids[0] {
+			continue // gone, and the number is someone else's now
+		}
+		out = append(out, toolProc{pid: pid, start: st.start})
+	}
+	return out, nil
+}
+
+// What one look at a toolProc finds.
+type procLook int
+
+const (
+	procRunning procLook = iota // still p, and running: the only one that may be killed
+	procGone                    // no /proc entry, another process under the pid, or dead
+	procUnknown                 // an entry that cannot be parsed: not gone, and not safe to kill
+)
+
+// look is one look at p. A process that has exited stays in /proc until it
+// is reaped: as a zombie (Z) while it waits for its parent, then, while the
+// parent (or the init or subreaper that adopted it) reaps it, briefly as
+// dead (X). Neither runs. A Z that later reads X is the same dead process,
+// not one that came back.
+func (p toolProc) look(read statReader) procLook {
+	raw, err := read(p.pid)
+	if err != nil {
+		return procGone
+	}
+	st, ok := parseProcStat(raw)
+	switch {
+	case !ok:
+		return procUnknown
+	case st.start != p.start, st.state == 'Z', st.state == 'X':
+		return procGone
+	}
+	return procRunning
 }
 
 // When the tool's time is up, what it started goes with it: it runs in a
@@ -386,8 +465,9 @@ func TestListProfilesTimeoutKillsTheToolsChildren(t *testing.T) {
 	for _, timeout := range []time.Duration{300 * time.Millisecond, time.Second, 3 * time.Second, 10 * time.Second} {
 		profileListTimeout = timeout
 		pids := filepath.Join(t.TempDir(), "pids")
-		// A child and a grandchild, both in the tool's group, then wait.
-		tool := fakeProfileTool(t, "sleep 300 &\necho $! >> '"+pids+"'\nsh -c 'sleep 300 & echo $! >> \""+pids+"\"; wait' &\necho $! >> '"+pids+"'\necho $$ >> '"+pids+"'\nwait")
+		// The tool (first: it names the group), a child and a grandchild,
+		// both in the tool's group, then wait.
+		tool := fakeProfileTool(t, "echo $$ >> '"+pids+"'\nsleep 300 &\necho $! >> '"+pids+"'\nsh -c 'sleep 300 & echo $! >> \""+pids+"\"; wait' &\necho $! >> '"+pids+"'\nwait")
 
 		start := time.Now()
 		got := ListProfiles(context.Background(), tool, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
@@ -408,7 +488,7 @@ func TestListProfilesTimeoutKillsTheToolsChildren(t *testing.T) {
 		}
 		t.Logf("the tool was killed after %s before it had started everything (pids %q); again with more time", timeout, fields)
 	}
-	t.Fatal("fixture: the tool never started its child and grandchild (want 4 pids: child, grandchild, its shell, the tool)")
+	t.Fatal("fixture: the tool never started its child and grandchild (want 4 pids: the tool, child, grandchild, its shell)")
 }
 
 // claude-profile lists whatever extra_profiles holds. What is not a real,
@@ -566,8 +646,8 @@ func TestNewClientRelaysTheHelpersWarning(t *testing.T) {
 	}
 }
 
-// waitGone waits for the processes whose ids are in file (n of them) to be
-// gone, and kills any that is not, so that a failure leaves nothing behind.
+// waitGone waits for the processes whose ids are in file (n of them, the
+// tool's first) to be gone, as awaitGone does.
 func waitGone(t *testing.T, file string, n int) {
 	t.Helper()
 	var fields []string
@@ -583,26 +663,128 @@ func waitGone(t *testing.T, file string, n int) {
 	awaitGone(t, fields)
 }
 
-// awaitGone waits for each of the processes pids to be gone, and reports
-// and kills any that is still running after a generous deadline, so that a
-// failure leaves nothing behind. Each verdict rests on ONE look: a process
-// seen gone stays gone, and looking again only risks reading a /proc entry
-// that is half torn down.
+// awaitGone waits for each of the processes pids (the tool first, as the
+// fake tools write them) to be gone, and reports any that is still running
+// after a generous deadline. Each verdict rests on ONE look: a process seen
+// gone stays gone, and looking again only risks reading a /proc entry that
+// is half torn down.
 func awaitGone(t *testing.T, pids []string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	var ids []int
 	for _, f := range pids {
 		pid, err := strconv.Atoi(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for !gone(pid) {
+		ids = append(ids, pid)
+	}
+	procs, err := learnToolProcs(procfsStat, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for _, p := range procs {
+		for look := p.look(procfsStat); look != procGone; look = p.look(procfsStat) {
 			if time.Now().After(deadline) {
-				t.Errorf("process %d of the tool is still running", pid)
-				syscall.Kill(pid, syscall.SIGKILL)
+				t.Errorf("process %d of the tool is still running", p.pid)
+				killToolProc(procfsStat, syscall.Kill, p)
 				break
 			}
 			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// killToolProc kills p so that a failure leaves nothing behind, but only
+// if a look just before shows the pid is still p: never a process that
+// merely has its number now. kill is syscall.Kill but for the tests of
+// this decision, which must not signal anything real.
+func killToolProc(read statReader, kill func(int, syscall.Signal) error, p toolProc) bool {
+	if p.look(read) != procRunning {
+		return false
+	}
+	kill(p.pid, syscall.SIGKILL)
+	return true
+}
+
+// fakeStat is a /proc/<pid>/stat line; comm has a ") " in it, as a
+// process may name itself.
+func fakeStat(pid int, state byte, pgrp int, start string) []byte {
+	return fmt.Appendf(nil, "%d (a) b) %c 1 %d %d 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 8192 100 0\n", pid, state, pgrp, pgrp, start)
+}
+
+// The waits above decide from /proc, where a pid outlives its process
+// (zombie, being reaped) and then names another one. They must call such
+// a pid gone, and must never kill the process that has the number now.
+func TestToolProcDecisions(t *testing.T) {
+	if st, ok := parseProcStat(fakeStat(7, 'S', 5, "1234")); !ok || st != (procStat{state: 'S', pgrp: 5, start: "1234"}) {
+		t.Fatalf("parse = %+v %v", st, ok)
+	}
+	if runtime.GOOS == "linux" {
+		raw, err := procfsStat(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st, ok := parseProcStat(raw); !ok || st.pgrp != syscall.Getpgrp() || st.start == "" {
+			t.Errorf("parse of this process's own stat = %+v %v", st, ok)
+		}
+	}
+
+	stats := map[int][]byte{}
+	read := func(pid int) ([]byte, error) {
+		if raw, ok := stats[pid]; ok {
+			return raw, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	// Learning: the tool (100) leads the group. 101 is running in it, 102
+	// is already gone, 103's number already belongs to another group.
+	stats[100] = fakeStat(100, 'S', 100, "500")
+	stats[101] = fakeStat(101, 'S', 100, "501")
+	stats[103] = fakeStat(103, 'S', 900, "999")
+	procs, err := learnToolProcs(read, []int{100, 101, 102, 103})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []toolProc{{100, "500"}, {101, "501"}}; fmt.Sprint(procs) != fmt.Sprint(want) {
+		t.Errorf("learned %v, want %v", procs, want)
+	}
+	stats[104] = []byte("garbage")
+	if _, err := learnToolProcs(read, []int{100, 104}); err == nil {
+		t.Error("an unparseable stat must fail the test, not pass it")
+	}
+
+	p := toolProc{pid: 101, start: "501"}
+	for _, c := range []struct {
+		name string
+		stat []byte // nil: no /proc entry
+		want procLook
+		kill bool
+	}{
+		{"running", fakeStat(101, 'S', 100, "501"), procRunning, true},
+		{"in uninterruptible sleep", fakeStat(101, 'D', 100, "501"), procRunning, true},
+		{"zombie", fakeStat(101, 'Z', 100, "501"), procGone, false},
+		{"being reaped", fakeStat(101, 'X', 100, "501"), procGone, false},
+		{"reaped", nil, procGone, false},
+		{"pid reused", fakeStat(101, 'S', 101, "777"), procGone, false},
+		{"pid reused in the same group number", fakeStat(101, 'R', 100, "778"), procGone, false},
+		{"unparseable", []byte("101 (x"), procUnknown, false},
+	} {
+		if c.stat == nil {
+			delete(stats, 101)
+		} else {
+			stats[101] = c.stat
+		}
+		if got := p.look(read); got != c.want {
+			t.Errorf("%s: look = %d, want %d", c.name, got, c.want)
+		}
+		var killed []int
+		did := killToolProc(read, func(pid int, sig syscall.Signal) error {
+			killed = append(killed, pid)
+			return nil
+		}, p)
+		if did != c.kill || (len(killed) == 1) != c.kill {
+			t.Errorf("%s: killed = %v (%v), want a kill: %v", c.name, killed, did, c.kill)
 		}
 	}
 }
@@ -612,7 +794,7 @@ func awaitGone(t *testing.T, pids []string) {
 // started are killed at once.
 func TestListProfilesStopsWhenTheCommandIsCancelled(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
-	tool := fakeProfileTool(t, "sleep 300 &\necho $! >> '"+pids+"'\necho $$ >> '"+pids+"'\nwait")
+	tool := fakeProfileTool(t, "echo $$ >> '"+pids+"'\nsleep 300 &\necho $! >> '"+pids+"'\nwait")
 	ctx, cancel := context.WithCancel(context.Background())
 	// Cancel once the tool has started its child, not after a fixed time: on
 	// a loaded machine the shell may not have got that far in 300ms.
