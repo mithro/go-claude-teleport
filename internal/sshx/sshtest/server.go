@@ -55,7 +55,9 @@ type Server struct {
 	fwd    []string
 	execs  []string
 	users  []string
-	wg     sync.WaitGroup
+	conns  map[net.Conn]struct{} // live connections, closed by Close; guarded by mu
+	closed bool                  // set by Close; guarded by mu
+	wg     sync.WaitGroup        // acceptLoop and every handleConn
 }
 
 // New starts a server; it is closed by t.Cleanup.
@@ -69,7 +71,7 @@ func New(t testing.TB, o Options) *Server {
 	if o.Logf == nil {
 		o.Logf = t.Logf
 	}
-	s := &Server{opts: o}
+	s := &Server{opts: o, conns: map[net.Conn]struct{}{}}
 	s.config = &ssh.ServerConfig{
 		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			for _, k := range o.Authorized {
@@ -100,8 +102,32 @@ func New(t testing.TB, o Options) *Server {
 	return s
 }
 
-// Close stops accepting; in-flight handlers are abandoned.
-func (s *Server) Close() { s.ln.Close() }
+// Close stops accepting, closes every live connection and waits for the
+// connection handlers to return. It is safe to call more than once.
+//
+// It must wait: a handler logs through Options.Logf, which defaults to the
+// test's t.Logf, and Close runs from t.Cleanup. A handler left running
+// (e.g. one whose handshake fails only after the client has given up and
+// the test has returned) would call t.Logf after the test completed — a
+// data race under -race, and a panic in newer Go. Closing each net.Conn
+// first is what bounds the wait: it ends a handshake blocked on a client
+// that never speaks, and it ends the channel loop of an established
+// connection. Session, direct-tcpip and global-request goroutines are not
+// waited for; they never log.
+func (s *Server) Close() {
+	s.mu.Lock()
+	s.closed = true
+	conns := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	s.ln.Close()
+	for _, c := range conns {
+		c.Close()
+	}
+	s.wg.Wait()
+}
 
 // Forwarded lists "host:port" strings requested via direct-tcpip.
 func (s *Server) Forwarded() []string {
@@ -134,11 +160,30 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
+		// Register under mu so Close either sees this connection (and
+		// closes it) or has already set closed (and we close it here).
+		// wg.Add while Close may be in wg.Wait is fine: acceptLoop's own
+		// count keeps the counter above zero until it returns.
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			c.Close()
+			return
+		}
+		s.conns[c] = struct{}{}
+		s.wg.Add(1)
+		s.mu.Unlock()
 		go s.handleConn(c)
 	}
 }
 
 func (s *Server) handleConn(c net.Conn) {
+	defer s.wg.Done()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, c)
+		s.mu.Unlock()
+	}()
 	sc, chans, reqs, err := ssh.NewServerConn(c, s.config)
 	if err != nil {
 		s.opts.Logf("sshtest: handshake: %v", err)
