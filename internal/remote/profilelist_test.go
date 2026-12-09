@@ -378,29 +378,37 @@ func gone(pid int) bool {
 // would also hold the output pipe open.
 func TestListProfilesTimeoutKillsTheToolsChildren(t *testing.T) {
 	old := profileListTimeout
-	profileListTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { profileListTimeout = old })
-	pids := filepath.Join(t.TempDir(), "pids")
-	// A child and a grandchild, both in the tool's group, then wait.
-	tool := fakeProfileTool(t, "sleep 300 &\necho $! >> '"+pids+"'\nsh -c 'sleep 300 & echo $! >> \""+pids+"\"; wait' &\necho $! >> '"+pids+"'\necho $$ >> '"+pids+"'\nwait")
+	// The test proves something only if the tool has started its child and
+	// grandchild before its time is up. On a loaded machine a shell can
+	// take longer than 300ms to get that far, so a run cut short is
+	// checked (what did start must be gone) and tried again with more time.
+	for _, timeout := range []time.Duration{300 * time.Millisecond, time.Second, 3 * time.Second, 10 * time.Second} {
+		profileListTimeout = timeout
+		pids := filepath.Join(t.TempDir(), "pids")
+		// A child and a grandchild, both in the tool's group, then wait.
+		tool := fakeProfileTool(t, "sleep 300 &\necho $! >> '"+pids+"'\nsh -c 'sleep 300 & echo $! >> \""+pids+"\"; wait' &\necho $! >> '"+pids+"'\necho $$ >> '"+pids+"'\nwait")
 
-	start := time.Now()
-	got := ListProfiles(context.Background(), tool, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
-	if got.FromTool || !strings.Contains(got.Warning, "did not finish in 300ms") {
-		t.Errorf("listing = %+v", got)
+		start := time.Now()
+		got := ListProfiles(context.Background(), tool, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
+		if got.FromTool || !strings.Contains(got.Warning, fmt.Sprintf("did not finish in %s", timeout)) {
+			t.Errorf("listing = %+v", got)
+		}
+		if d := time.Since(start); d > timeout+5*time.Second {
+			t.Errorf("took %s", d)
+		}
+		raw, err := os.ReadFile(pids)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(string(raw))
+		awaitGone(t, fields)
+		if len(fields) == 4 {
+			return
+		}
+		t.Logf("the tool was killed after %s before it had started everything (pids %q); again with more time", timeout, fields)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("took %s", d)
-	}
-	raw, err := os.ReadFile(pids)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := strings.Fields(string(raw))
-	if len(fields) != 4 {
-		t.Fatalf("fixture: want 4 pids (child, grandchild, its shell, the tool), got %q", fields)
-	}
-	awaitGone(t, fields)
+	t.Fatal("fixture: the tool never started its child and grandchild (want 4 pids: child, grandchild, its shell, the tool)")
 }
 
 // claude-profile lists whatever extra_profiles holds. What is not a real,
@@ -606,10 +614,20 @@ func TestListProfilesStopsWhenTheCommandIsCancelled(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
 	tool := fakeProfileTool(t, "sleep 300 &\necho $! >> '"+pids+"'\necho $$ >> '"+pids+"'\nwait")
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(300*time.Millisecond, cancel)
-	start := time.Now()
+	// Cancel once the tool has started its child, not after a fixed time: on
+	// a loaded machine the shell may not have got that far in 300ms.
+	cancelled := make(chan time.Time, 1)
+	go func() {
+		defer cancel()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if raw, _ := os.ReadFile(pids); len(strings.Fields(string(raw))) == 2 {
+				break
+			}
+		}
+		cancelled <- time.Now()
+	}()
 	got := ListProfiles(ctx, tool, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(<-cancelled); d > 5*time.Second {
 		t.Errorf("a cancelled command waited %s for the tool", d)
 	}
 	if got.FromTool || !strings.Contains(got.Warning, "was interrupted") {
