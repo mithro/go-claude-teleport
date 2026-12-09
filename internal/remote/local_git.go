@@ -28,6 +28,12 @@ func (l *Local) InventoryGit(ctx context.Context, cwd string) (*gitx.Info, error
 
 func (l *Local) GitDestState(ctx context.Context, mainDir, worktreeDir, branch string) (*gitx.DestState, error) {
 	ds, err := gitx.DestStateOf(mainDir, worktreeDir, branch)
+	var re *gitx.RefuseError
+	if errors.As(err, &re) {
+		// Not a failure of this helper: a state of the destination the
+		// user has to resolve. The driver turns it into a refusal.
+		return nil, &Error{Code: "conflict", Message: re.Reason}
+	}
 	if err != nil {
 		return nil, &Error{Code: "internal", Message: fmt.Sprintf("git-dest-state %s: %v", mainDir, err)}
 	}
@@ -46,9 +52,10 @@ func (l *Local) GitFiles(ctx context.Context, p *gitx.Plan, excludes []string, i
 // the pack need: is the destination's branch tip an ancestor of ours, and
 // which staged blobs are not in the tip's tree. It also reports what the
 // transfer leaves behind on the source; ignored is how much of the
-// gitignored content the caller wants summarised.
-func (l *Local) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string, ignored gitx.IgnoredScope) (*gitx.SourceFacts, error) {
-	f, err := gitx.SourceFactsOf(mainDir, indexRel, tip, destTip, ignored)
+// gitignored content the caller wants summarised, and excludes the
+// transfer's --exclude patterns, which that summary leaves out.
+func (l *Local) GitSourceFacts(ctx context.Context, mainDir, indexRel, tip, destTip string, ignored gitx.IgnoredScope, excludes []string) (*gitx.SourceFacts, error) {
+	f, err := gitx.SourceFactsOf(mainDir, indexRel, tip, destTip, ignored, excludes)
 	if err != nil {
 		return nil, &Error{Code: "internal", Message: fmt.Sprintf("git-source-facts: %v", err)}
 	}
@@ -133,6 +140,12 @@ func (l *Local) GitAttach(ctx context.Context, p *gitx.Plan, jobID string) error
 		if errors.As(err, &re) {
 			return &Error{Code: "conflict", Message: re.Reason}
 		}
+		return &Error{Code: "internal", Message: fmt.Sprintf("git-attach: %v", err)}
+	}
+	// The repair of a linked worktree rewrote two files that install had
+	// placed; the record of what this job installed is told, so that they
+	// are still known as the job's (transfer.NoteRewritten).
+	if err := transfer.NoteRewritten(l.paths.DataDir, jobID, gitx.RepairedFiles(p)); err != nil {
 		return &Error{Code: "internal", Message: fmt.Sprintf("git-attach: %v", err)}
 	}
 	return nil

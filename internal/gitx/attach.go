@@ -66,15 +66,33 @@ func writeIfDifferent(path, content string, perm os.FileMode) error {
 	return os.WriteFile(path, []byte(content), perm)
 }
 
+// RepairedFiles is what Attach's repair of a linked worktree writes: the
+// two files that hold absolute paths, each with the content it gets for
+// the destination's paths. nil when the plan has no linked worktree.
+//
+// The destination records these (transfer.NoteRewritten): in fresh-main
+// mode install placed both files with the SOURCE's paths in them, so
+// after the repair they no longer hash to what was installed, and without
+// the note `abandon --delete-destination-files` would take them for files
+// somebody changed and leave them behind.
+func RepairedFiles(p *Plan) map[string]string {
+	if p == nil || !p.Linked || p.Mode == ModeNotRepo {
+		return nil
+	}
+	gd := worktreeGitDir(p)
+	return map[string]string{
+		filepath.Join(p.DstWorktree, ".git"): "gitdir: " + gd + "\n",
+		filepath.Join(gd, "gitdir"):          filepath.Join(p.DstWorktree, ".git") + "\n",
+	}
+}
+
 // repairLinkedMetadata is what `git worktree repair` does: the two
 // absolute-path files are rewritten for the destination paths.
 func repairLinkedMetadata(p *Plan) error {
-	gd := worktreeGitDir(p)
-	if err := writeIfDifferent(filepath.Join(p.DstWorktree, ".git"), "gitdir: "+gd+"\n", 0o644); err != nil {
-		return fmt.Errorf("write %s/.git: %w", p.DstWorktree, err)
-	}
-	if err := writeIfDifferent(filepath.Join(gd, "gitdir"), filepath.Join(p.DstWorktree, ".git")+"\n", 0o644); err != nil {
-		return fmt.Errorf("write %s/gitdir: %w", gd, err)
+	for path, content := range RepairedFiles(p) {
+		if err := writeIfDifferent(path, content, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
 	}
 	return nil
 }

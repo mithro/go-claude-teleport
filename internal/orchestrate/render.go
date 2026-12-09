@@ -119,7 +119,7 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 			}
 		}
 	}
-	var toSend, same, ff, staged, replaced, memKept, memMerged int
+	var toSend, same, ff, staged, replaced, inGitDir, memKept, memMerged int
 	for id, st := range p.Statuses {
 		if memory[id] {
 			switch st {
@@ -141,7 +141,7 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 			continue
 		}
 		switch st {
-		case transfer.Absent, transfer.StagedMismatch:
+		case transfer.Absent, transfer.StagedMismatch, transfer.UpdateCandidate:
 			toSend++
 		case transfer.FFCandidate:
 			toSend++
@@ -149,9 +149,13 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 		case transfer.PresentDifferent:
 			toSend++
 			replaced++
+		case transfer.PresentDifferentInGitDir:
+			// Never replaced, --force or not: not sent, and said so, rather
+			// than counted as a replacement or dropped from every count.
+			inGitDir++
 		case transfer.PresentSame:
 			same++
-		case transfer.StagedSame:
+		case transfer.StagedSame, transfer.StagedUpdate:
 			staged++
 		}
 	}
@@ -159,12 +163,36 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 	if replaced > 0 {
 		fmt.Fprintf(w, "  %d destination file(s) diverged and are REPLACED (--force)\n", replaced)
 	}
+	if inGitDir > 0 {
+		fmt.Fprintf(w, "  %d destination file(s) differ inside a git directory and are KEPT; nothing in a git directory is replaced, --force or not\n", inGitDir)
+	}
 	if memKept > 0 {
 		fmt.Fprintf(w, "  %d memory file(s) differ here and are KEPT; the source's copy is not installed\n", memKept)
 	}
 	if memMerged > 0 {
 		fmt.Fprintf(w, "  %d memory index (MEMORY.md) differs here and is merged; existing entries are kept, the source's are added\n", memMerged)
 	}
+	p.renderReplacementLeftovers(w)
+}
+
+// renderReplacementLeftovers warns about files in the tree that carry one
+// of the names a `continue` uses next to a file it is replacing
+// (transfer.IsReplacementLeftover). A helper killed in the middle of a
+// replacement leaves such a copy behind; the job that made it clears it
+// away, but only while its own record of it exists. One that is still in a
+// tree being teleported onward would travel as an ordinary file, so the
+// plan says so instead of sending it without a word.
+func (p *Plan) renderReplacementLeftovers(w io.Writer) {
+	var left []string
+	for _, f := range p.Files {
+		if transfer.IsReplacementLeftover(f.Rel) {
+			left = append(left, f.Path())
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "  warning: %d file(s) look like copies an interrupted `continue` of an earlier teleport left next to a file it was replacing (%s); they are sent like any other file — look at them, and delete them on the source first if they are not wanted\n", len(left), someOf(left, 3))
 }
 
 // renderFreezeCaveat warns about the one case where the source freeze can

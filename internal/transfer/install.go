@@ -56,6 +56,13 @@ type InstallReport struct {
 	// the destination file existed before this job touched it, so
 	// abandon --delete-destination-files must never remove it.
 	ForceOverwritten int
+	// UpdatedIDs is the manifest ids of repository files this call
+	// replaced with a newer copy from the source (StagedUpdate; see
+	// update.go). Each was, until then, exactly the file this job's own
+	// earlier Install had placed — this destination's installed.json says
+	// so — so these ARE this job's files: the caller records them like
+	// InstalledIDs, with the new hash.
+	UpdatedIDs []int `json:"UpdatedIDs,omitempty"`
 }
 
 type InstallExtras struct {
@@ -298,6 +305,12 @@ func install(ctx context.Context, m *Manifest, st map[int]Status, stagingDir str
 	if err := v.commitClaims(); err != nil {
 		return err
 	}
+	// What a killed earlier attempt left next to a file it was replacing
+	// is cleared before anything else is placed (leftovers.go).
+	if err := v.loadRecord(); err != nil {
+		return err
+	}
+	clearLeftovers(v.installedRec)
 	// Second half of the same destination-side re-check (B1): the plain
 	// file-install path handles exactly one Deferred category, the pane
 	// capture. A Deferred CatRepo/CatWorktree entry belongs to git-attach
@@ -390,6 +403,15 @@ func install(ctx context.Context, m *Manifest, st map[int]Status, stagingDir str
 			}
 			rep.ForceOverwritten++
 			installed[e.Dst] = true
+		case PresentDifferentInGitDir:
+			// Not a diverged session copy: --force has nothing to offer.
+			return fmt.Errorf("install %s: the destination's copy differs, and on the destination it is part of a git directory, where nothing is ever replaced; it was kept", e.Dst)
+		case StagedUpdate:
+			if err := v.replacePlaced(stagingDir, e); err != nil {
+				return err
+			}
+			installed[e.Dst] = true
+			rep.UpdatedIDs = append(rep.UpdatedIDs, e.ID)
 		default:
 			return fmt.Errorf("install %s: status %s — refusing (nothing after this entry was touched)", e.Dst, st[e.ID])
 		}
@@ -511,7 +533,8 @@ func grantTrust(m *Manifest, p session.Paths, extra InstallExtras, rep *InstallR
 // can only ever NARROW what is removed — the licence comes from
 // jobs/<id>/installed.json, the record Install wrote as it placed each
 // thing. Content must still match what was placed (hash for a file, target
-// for a symlink), so anything edited since is left alone; a path this job
+// for a symlink; installedRecord.asLeft has the two exceptions, for files
+// this job or git itself rewrites), so anything edited since is left alone; a path this job
 // never placed is never touched, whatever the manifest claims about it.
 // Every entry additionally passes the same validator Install ran
 // (modeUninstall: the Root rules apply here too — the job's own roots are
@@ -546,7 +569,9 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool, moved *M
 	if err != nil {
 		return nil, err
 	}
-	var removed []string
+	// Copies an interrupted replacement left next to its file are this
+	// job's too, and go first: the file they belong to is judged after.
+	removed := clearLeftovers(installed)
 	var errs []error
 	// spent collects the records that licensed a removal. Each is dropped
 	// from installed.json afterwards: a record says "this job wrote that
@@ -611,7 +636,7 @@ func uninstall(m *Manifest, p session.Paths, protected map[string]bool, moved *M
 				errs = append(errs, fmt.Errorf("hash %s: %w", e.Dst, err))
 				continue
 			}
-			if sum != rec.SHA256 {
+			if !rec.asLeft(dst, sum) {
 				continue // changed since this job installed it: left in place
 			}
 			if err := os.Remove(dst); err != nil {
@@ -784,7 +809,7 @@ func UninstallIDsMoved(m *Manifest, p session.Paths, ids []int, moved *Moved) ([
 	for _, id := range ids {
 		want[id] = true
 	}
-	sub := &Manifest{Version: m.Version, JobID: m.JobID, SessionID: m.SessionID, SourceHost: m.SourceHost, DestHost: m.DestHost, PathMap: m.PathMap, Roots: m.Roots}
+	sub := &Manifest{Version: m.Version, JobID: m.JobID, SessionID: m.SessionID, SourceHost: m.SourceHost, DestHost: m.DestHost, PathMap: m.PathMap, Roots: m.Roots, Attempt: m.Attempt}
 	for _, e := range m.Entries {
 		if want[e.ID] {
 			sub.Entries = append(sub.Entries, e)

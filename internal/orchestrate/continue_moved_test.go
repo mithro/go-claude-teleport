@@ -164,15 +164,18 @@ func TestSettledNeverCoversAFileThisJobDidNotInstall(t *testing.T) {
 		{ID: 5, Dst: "/r/e", Category: session.CatRepo, SHA256: "h5"},
 		{ID: 6, Dst: "/r/.git/index", Category: session.CatRepo, SHA256: "h6-now"},
 		{ID: 7, Dst: "/r/.git/worktrees/w/index", Category: session.CatRepo, SHA256: "h7-now"},
+		{ID: 8, Dst: "/r/.git/modules/m/HEAD", Category: session.CatRepo, SHA256: "h8"},
+		{ID: 9, Dst: "/r/.git/modules/m/index", Category: session.CatRepo, SHA256: "h9-now"},
+		{ID: 10, Dst: "/r/.git/modules/m/config", Category: session.CatRepo, SHA256: "h10-now"},
 	}}
-	st := map[int]transfer.Status{3: transfer.PresentSame}
-	for _, id := range []int{0, 1, 2, 4, 5, 6, 7} {
+	st := map[int]transfer.Status{3: transfer.PresentSame, 8: transfer.PresentSame}
+	for _, id := range []int{0, 1, 2, 4, 5, 6, 7, 9, 10} {
 		st[id] = transfer.PresentDifferent
 	}
 	p := &Plan{
-		InstalledIDs:    []int{1, 2, 3, 4, 5, 6, 7},
-		InstalledHashes: map[int]string{1: "h1", 2: "h2", 3: "h3", 4: "h4-then", 6: "h6-then", 7: "h7-then"},
-		SettledIDs:      []int{1, 6, 7},
+		InstalledIDs:    []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+		InstalledHashes: map[int]string{1: "h1", 2: "h2", 3: "h3", 4: "h4-then", 6: "h6-then", 7: "h7-then", 8: "h8", 9: "h9-then", 10: "h10-then"},
+		SettledIDs:      []int{1, 6, 7, 9},
 	}
 	r := &runner{p: p, j: &job.Journal{ID: sid}, logf: t.Logf}
 	got, err := r.settled(context.Background(), m, st)
@@ -181,25 +184,17 @@ func TestSettledNeverCoversAFileThisJobDidNotInstall(t *testing.T) {
 	}
 	// 0 was never installed by this job; 2 is a session file; 3 is
 	// unchanged; 4 changed on the SOURCE since it was installed; 5 was
-	// installed by a version that recorded no hash. 6 and 7 are git index
-	// files: settled whatever the source's copy looks like now.
-	if len(got) != 3 || !got[1] || !got[6] || !got[7] {
-		t.Errorf("settled = %v, want ids 1, 6 and 7", got)
+	// installed by a version that recorded no hash. 6, 7 and 9 are git
+	// index files — the checkout's, a linked worktree's, a submodule's:
+	// settled whatever the source's copy looks like now. 10 is the
+	// submodule's configuration, changed on the source: not settled.
+	if len(got) != 4 || !got[1] || !got[6] || !got[7] || !got[9] {
+		t.Errorf("settled = %v, want ids 1, 6, 7 and 9", got)
 	}
-}
-
-func TestIsGitIndex(t *testing.T) {
-	for path, want := range map[string]bool{
-		"/r/.git/index":             true,
-		"/r/.git/worktrees/w/index": true,
-		"/r/index":                  false,
-		"/r/src/index":              false,
-		"/r/.git/index.lock":        false,
-		"/r/.git/modules/m/index":   false,
-		"/r/worktrees/w/index":      false,
-	} {
-		if got := isGitIndex(path); got != want {
-			t.Errorf("isGitIndex(%q) = %v, want %v", path, got, want)
-		}
+	// So a rewritten submodule index alone is no "repository changed" stop;
+	// the changed configuration is one, and it is the only file named.
+	err = r.changedSinceInstall(m, st, got)
+	if err == nil || !strings.Contains(err.Error(), "/r/.git/modules/m/config") || strings.Contains(err.Error(), "index") {
+		t.Errorf("changedSinceInstall = %v, want the submodule's config alone", err)
 	}
 }

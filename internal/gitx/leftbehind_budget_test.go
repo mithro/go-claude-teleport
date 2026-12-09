@@ -39,13 +39,13 @@ func ignoredTreeFixture(t *testing.T, files int) string {
 // an exact-looking figure that is silently short, and never an error.
 func TestIgnoredSummaryOfStopsAtTheEntryBudget(t *testing.T) {
 	dir := ignoredTreeFixture(t, 200)
-	exact := IgnoredSummaryOf(dir, "", IgnoredAll)
+	exact := IgnoredSummaryOf(dir, "", IgnoredAll, nil)
 	if exact.Truncated || exact.Error != "" || exact.Files != 200 || exact.Bytes != 2000 {
 		t.Fatalf("within budget: %+v", exact)
 	}
 
 	setBudgets(t, 50, 0)
-	got := IgnoredSummaryOf(dir, "", IgnoredAll)
+	got := IgnoredSummaryOf(dir, "", IgnoredAll, nil)
 	if !got.Truncated || got.Error != "" {
 		t.Fatalf("over budget: %+v, want Truncated and no Error", got)
 	}
@@ -64,7 +64,7 @@ func TestIgnoredSummaryOfStopsAtTheEntryBudget(t *testing.T) {
 func TestIgnoredSummaryOfStopsAtTheTimeBudget(t *testing.T) {
 	dir := ignoredTreeFixture(t, 20)
 	setBudgets(t, 1_000_000, time.Nanosecond)
-	got := IgnoredSummaryOf(dir, "", IgnoredAll)
+	got := IgnoredSummaryOf(dir, "", IgnoredAll, nil)
 	if !got.Truncated || got.Error != "" || got.Files != 0 {
 		t.Errorf("got %+v, want Truncated with nothing counted", got)
 	}
@@ -87,7 +87,7 @@ func TestIgnoredSummaryOfKeepsOnlyTheTopPaths(t *testing.T) {
 		total += int64(size)
 		writeFile(t, filepath.Join(dir, fmt.Sprintf("f%02d.log", i)), strings.Repeat("x", size))
 	}
-	got := IgnoredSummaryOf(dir, "", IgnoredAll)
+	got := IgnoredSummaryOf(dir, "", IgnoredAll, nil)
 	if got.Files != n || got.Paths != n || got.Bytes != total || len(got.Top) != maxIgnoredTop {
 		t.Fatalf("summary = %+v", got)
 	}

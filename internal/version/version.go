@@ -85,4 +85,34 @@ var Version = "dev"
 // --config-dir to the placeholder typed into a pane (for ~/.claude too)
 // and may add --export-config-dir, which an older claude-teleport on that
 // host does not have.
-const Protocol = 7
+//
+// Bumped to 8 by the plan-accuracy work. The git-source-facts op gained a
+// second optional argument, the transfer's --exclude patterns: the
+// gitignored summary now leaves out what they match, so that "N file(s);
+// pass --include-ignored to send them" is what the flag would really add.
+// An older source ignores the argument and counts the excluded files
+// too, while the driver renders its figure under the new meaning — a
+// number that looks exact and is silently too high. Left out (nil), the
+// argument means "nothing is excluded", which is the older behaviour.
+//
+// The same bump carries `continue`'s re-send of a repository file the
+// source changed after this job installed it. manifest-diff can answer
+// with two new statuses, update-candidate and staged-update (the
+// destination's copy is still exactly what this job's install placed, per
+// the destination's own installed.json, so the newer copy may replace it);
+// the source's tar stream sends an update-candidate; install places a
+// staged-update and reports it in InstallReport.UpdatedIDs. A third status,
+// present-different-in-git-dir, is present-different with its reason (the
+// destination counts the file as part of a git directory, so it is never
+// replaced); an older driver would not know it. An older
+// destination never produces the statuses (the file stays
+// present-different and install stops, as before); an older source would not
+// send an update-candidate, leaving the transfer step waiting for a file
+// that never comes.
+//
+// The manifest also gained Attempt, the name of the one teleport it
+// belongs to (the job id is the session id, the same for every teleport of
+// a session). The destination stores it with each record of what it
+// placed and replaces an installed file only for the attempt that
+// installed it; from a driver that does not send it nothing is replaced.
+const Protocol = 8

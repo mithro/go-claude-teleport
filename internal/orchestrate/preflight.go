@@ -4,6 +4,8 @@ package orchestrate
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -33,6 +35,11 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 	// so it must be able to tell "not captured yet" apart from "captured
 	// as manifest entry 0" to stay idempotent.
 	p := &Plan{Options: o, JobID: jobID, CaptureEntryID: -1}
+	stamp := make([]byte, 16)
+	if _, err := rand.Read(stamp); err != nil {
+		return nil, fmt.Errorf("preflight: %w", err)
+	}
+	p.Attempt = hex.EncodeToString(stamp)
 	var err error
 	if p.SourceInfo, err = src.Hello(ctx); err != nil {
 		return nil, &UnreachableError{Host: "source", Err: err}
@@ -171,6 +178,10 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 		return nil, err
 	default:
 		ds, err := dst.GitDestState(ctx, p.PathMap.ApplyPath(gi.MainDir), p.PathMap.ApplyPath(gi.Root), gi.Branch)
+		var derr *remote.Error
+		if errors.As(err, &derr) && derr.Code == "conflict" {
+			return nil, refusef("git: %s", derr.Message)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +202,7 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 		case o.IncludeIgnored:
 			ignored = gitx.IgnoredNone
 		}
-		facts, err := src.GitSourceFacts(ctx, gi.MainDir, indexRel, gi.Head, ds.BranchTip, ignored)
+		facts, err := src.GitSourceFacts(ctx, gi.MainDir, indexRel, gi.Head, ds.BranchTip, ignored, o.Excludes)
 		if err != nil {
 			return nil, err
 		}
@@ -367,6 +378,7 @@ func (p *Plan) annotateManifest(m *transfer.Manifest, memorySrcs map[string]bool
 	// unrelated files, so it travels flagged MayPreExist; a git mode's
 	// roots must be absent or this job's own (see transfer.Root).
 	m.Roots = transfer.GitRoots(p.Git.DstMain, p.Git.DstWorktree, p.Git.Mode == gitx.ModeNotRepo)
+	m.Attempt = p.Attempt
 	indexSrc := filepath.Join(p.Git.SrcMain, filepath.FromSlash(p.Git.IndexRel))
 	for i := range m.Entries {
 		e := &m.Entries[i]

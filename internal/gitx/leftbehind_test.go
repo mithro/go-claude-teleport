@@ -108,7 +108,7 @@ func TestIgnoredSummaryOf(t *testing.T) {
 	// files, sit under the ignored .worktrees/ and must not be counted.
 	writeFile(t, filepath.Join(other, ".venv", "huge.py"), strings.Repeat("h", 50000))
 
-	got := IgnoredSummaryOf(dir, "feat", IgnoredAll)
+	got := IgnoredSummaryOf(dir, "feat", IgnoredAll, nil)
 	want := &IgnoredSummary{
 		Files: 6, Bytes: 5840, Paths: 4,
 		Top: []IgnoredPath{
@@ -166,7 +166,7 @@ func TestIgnoredSummaryOfTopIsBounded(t *testing.T) {
 	for i := 1; i <= maxIgnoredTop+3; i++ {
 		writeFile(t, filepath.Join(dir, string(rune('a'+i))+".log"), strings.Repeat("x", i*10))
 	}
-	got := IgnoredSummaryOf(dir, "", IgnoredAll)
+	got := IgnoredSummaryOf(dir, "", IgnoredAll, nil)
 	if got.Error != "" || got.Files != maxIgnoredTop+3 || got.Paths != maxIgnoredTop+3 || len(got.Top) != maxIgnoredTop {
 		t.Fatalf("summary = %+v", got)
 	}
@@ -180,7 +180,7 @@ func TestIgnoredSummaryOfTopIsBounded(t *testing.T) {
 func TestIgnoredSummaryOfNothingIgnored(t *testing.T) {
 	dir := t.TempDir()
 	initRepo(t, dir)
-	if diff := cmp.Diff(&IgnoredSummary{}, IgnoredSummaryOf(dir, "", IgnoredAll)); diff != "" {
+	if diff := cmp.Diff(&IgnoredSummary{}, IgnoredSummaryOf(dir, "", IgnoredAll, nil)); diff != "" {
 		t.Errorf("(-want +got):\n%s", diff)
 	}
 }
@@ -198,7 +198,7 @@ func TestSourceFactsOfCarriesWhatIsLeftBehind(t *testing.T) {
 	writeFile(t, filepath.Join(other, "wip.txt"), "uncommitted\n")
 	writeFile(t, filepath.Join(dir, "debug.log"), "ignored\n")
 
-	f, err := SourceFactsOf(dir, ".git/worktrees/feat/index", tip, "", IgnoredAll)
+	f, err := SourceFactsOf(dir, ".git/worktrees/feat/index", tip, "", IgnoredAll, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,19 +223,19 @@ func TestIgnoredSummaryOfScope(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "main.log"), strings.Repeat("m", 30))
 	writeFile(t, filepath.Join(w, "wt.log"), strings.Repeat("w", 7))
 
-	if got := IgnoredSummaryOf(dir, "feat", IgnoredNone); got != nil {
+	if got := IgnoredSummaryOf(dir, "feat", IgnoredNone, nil); got != nil {
 		t.Errorf("IgnoredNone: %+v, want no summary", got)
 	}
-	all := IgnoredSummaryOf(dir, "feat", IgnoredAll)
+	all := IgnoredSummaryOf(dir, "feat", IgnoredAll, nil)
 	if all.Files != 2 || all.Bytes != 37 {
 		t.Errorf("IgnoredAll: %+v", all)
 	}
 	want := &IgnoredSummary{Files: 1, Bytes: 7, Paths: 1, Top: []IgnoredPath{{Path: ".worktrees/feat/wt.log", Files: 1, Bytes: 7}}}
-	if diff := cmp.Diff(want, IgnoredSummaryOf(dir, "feat", IgnoredSession)); diff != "" {
+	if diff := cmp.Diff(want, IgnoredSummaryOf(dir, "feat", IgnoredSession, nil)); diff != "" {
 		t.Errorf("IgnoredSession, linked worktree (-want +got):\n%s", diff)
 	}
 	// A session in the main checkout: that IS the session's checkout.
-	main := IgnoredSummaryOf(dir, "", IgnoredSession)
+	main := IgnoredSummaryOf(dir, "", IgnoredSession, nil)
 	if main.Files != 1 || main.Bytes != 30 || main.Top[0].Path != "main.log" {
 		t.Errorf("IgnoredSession, main checkout: %+v", main)
 	}

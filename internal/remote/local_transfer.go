@@ -139,9 +139,18 @@ func (l *Local) findTrust(cwd string, ex *transfer.InstallExtras, pm session.Pat
 	return nil
 }
 
-// Cleanup removes staging/<jobID> after a successful job.
+// Cleanup removes staging/<jobID> when a job is over: it succeeded (the
+// record step) or was abandoned. Both callers mean "this job places nothing
+// more", so the destination's record of what the job installed is closed
+// here too (transfer.CloseInstalled): the job id is the session id, the
+// record outlives the job, and a LATER teleport of the same session must
+// not be allowed to replace a file on the strength of it. On a host that
+// installed nothing (the source) there is no record and this is a no-op.
 func (l *Local) Cleanup(ctx context.Context, jobID string) error {
 	if err := checkJobID(jobID); err != nil {
+		return err
+	}
+	if err := transfer.CloseInstalled(l.paths.DataDir, jobID); err != nil {
 		return err
 	}
 	return os.RemoveAll(l.stagingDir(jobID))

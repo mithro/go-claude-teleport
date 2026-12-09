@@ -150,11 +150,11 @@ func TestSourceFactsOfDivergedDestTipIsUnreachable(t *testing.T) {
 	repo, root := initRepo(t, src)
 	writeFile(t, filepath.Join(src, "b.txt"), "b\n")
 	second := commitAll(t, repo, "second")
-	f, err := SourceFactsOf(src, ".git/index", second, root, IgnoredAll)
+	f, err := SourceFactsOf(src, ".git/index", second, root, IgnoredAll, nil)
 	if err != nil || !f.DestTipReachable {
 		t.Fatalf("ancestor dest tip: %+v %v", f, err)
 	}
-	f, err = SourceFactsOf(src, ".git/index", second, "2222222222222222222222222222222222222222", IgnoredAll)
+	f, err = SourceFactsOf(src, ".git/index", second, "2222222222222222222222222222222222222222", IgnoredAll, nil)
 	if err != nil || f.DestTipReachable {
 		t.Fatalf("unknown dest tip must be unreachable, not an error: %+v %v", f, err)
 	}

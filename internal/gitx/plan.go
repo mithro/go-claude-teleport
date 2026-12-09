@@ -101,7 +101,7 @@ func PlanTransfer(src *Info, dst *DestState, pm session.PathMap) (*Plan, error) 
 	}
 	if !dst.MainExists {
 		if dst.WorktreeExists {
-			return nil, refuse("destination worktree directory %s already exists", p.DstWorktree)
+			return nil, refuse("destination worktree directory %s already exists, and there is no repository at %s for it to belong to; if it holds what an abandoned teleport left there, move it away (or delete it) and teleport again", p.DstWorktree, p.DstMain)
 		}
 		p.Mode = ModeFreshMain
 		return p, nil

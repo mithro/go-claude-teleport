@@ -44,14 +44,14 @@ func summarizePlan(p *orchestrate.Plan) *planSummary {
 	s := &planSummary{DestHost: p.DestInfo.Hostname, TargetState: p.TargetState, Drift: p.Drift}
 	for _, st := range p.Statuses {
 		switch st {
-		case transfer.Absent, transfer.StagedMismatch:
+		case transfer.Absent, transfer.StagedMismatch, transfer.UpdateCandidate:
 			s.FilesToSend++
 		case transfer.FFCandidate:
 			s.FilesToSend++
 			s.FilesFastForward++
 		case transfer.PresentSame:
 			s.FilesPresent++
-		case transfer.StagedSame:
+		case transfer.StagedSame, transfer.StagedUpdate:
 			s.FilesStaged++
 		}
 	}

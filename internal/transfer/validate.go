@@ -128,11 +128,19 @@ type validator struct {
 	// jobs/<id>/installed.json — the ONLY thing a later Uninstall/
 	// DeleteInstalled may remove (ruling R-P3-B1f N3).
 	placed []installedRecord
+	// installedRec is installed.json as replacePlaced read it, once per
+	// Install, and has kept up to date since (nil = not read yet).
+	installedRec map[string]installedRecord
+	// m is the manifest being installed, and gitPaths where the git
+	// directories are, from m, the saved full manifest and the disk
+	// (DestGitPaths, built on first use).
+	m        *Manifest
+	gitPaths *GitPaths
 }
 
 func newValidator(m *Manifest, p session.Paths, mode validatorMode) (*validator, error) {
 	v := &validator{
-		p: p, jobID: m.JobID, roots: m.Roots, mode: mode,
+		p: p, jobID: m.JobID, roots: m.Roots, mode: mode, m: m,
 		recorded:    map[string]bool{},
 		pending:     map[string]bool{},
 		rootRes:     map[string]string{},

@@ -47,6 +47,9 @@ func DestStateOf(mainDir, worktreeDir, branch string) (*DestState, error) {
 	}
 	st.MainExists = true
 	repo, err := git.PlainOpenWithOptions(mainDir, &git.PlainOpenOptions{EnableDotGitCommonDir: true})
+	if errors.Is(err, git.ErrRepositoryNotExists) {
+		return nil, remnantRefusal(mainDir)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", mainDir, err)
 	}
@@ -130,6 +133,44 @@ func DestStateOf(mainDir, worktreeDir, branch string) (*DestState, error) {
 		}
 	}
 	return st, nil
+}
+
+// remnantRefusal is the answer for a destination whose .git exists and is
+// not a repository. That is what `abandon --delete-destination-files`
+// leaves when something in the repository changed on the destination after
+// the job installed it: only what is still as installed is deleted, and a
+// git directory without its HEAD and objects is not a repository any more.
+// But it cannot tell that apart from an empty .git, a .git file pointing at
+// a git directory that is gone (a moved worktree, a broken submodule
+// checkout) or a repository whose HEAD was deleted, so it says what it may
+// be rather than what it is, and suggests nothing that loses data. It is
+// not an internal error, and the user can act on it, so it names what is
+// there.
+func remnantRefusal(mainDir string) error {
+	const show = 8
+	var files []string
+	more := 0
+	filepath.WalkDir(mainDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if len(files) < show {
+			files = append(files, path)
+		} else if more++; more >= 1000 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	list := strings.Join(files, ", ")
+	switch {
+	case len(files) == 0:
+		list = "no files, only directories"
+	case more >= 1000:
+		list += " and many more"
+	case more > 0:
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return &RefuseError{Reason: fmt.Sprintf("destination %s has a .git that git cannot open as a repository (an empty .git, a .git file whose git directory is gone, a repository whose HEAD was deleted, ...). This is what an abandoned teleport leaves when `abandon --delete-destination-files` kept files that had changed there; if that is what this is, look at what is left, move the directory away, then teleport again; if it is not, repair the repository first. The directory holds: %s", mainDir, list)}
 }
 
 // worktreeDirExists reports whether worktreeDir is present. Only ENOENT
