@@ -587,7 +587,7 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 			r.p.InstalledHashes[e.ID] = e.SHA256
 			refreshed = true
 		}
-		if st[e.ID] != transfer.PresentDifferent {
+		if !st[e.ID].Different() {
 			continue
 		}
 		if was, ok := r.p.InstalledHashes[e.ID]; (!ok || was != e.SHA256) && !git.IsIndex(e.Dst) {
@@ -621,7 +621,12 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 //
 // A file inside a git directory (transfer.GitPaths.InGitDir) means the source's
 // REPOSITORY changed: it committed, or moved a ref, or changed its
-// configuration. `continue` sends the content of the files listed when the
+// configuration. The driver knows git directories from the manifest only;
+// the destination also looks at its own disk, and says so with the status
+// present-different-in-git-dir, which counts here the same way. (Without
+// it, a ref of a bare repository whose HEAD is not in the manifest would
+// read as a working-tree file, and the advice to move it away and run
+// continue would install it without its objects.) `continue` sends the content of the files listed when the
 // transfer was planned, so the objects a new commit created are not among
 // them, and a ref installed without them would leave the destination
 // repository broken. That is reported first, alone: it is the reason, and
@@ -658,7 +663,7 @@ func (r *runner) changedSinceInstall(m *transfer.Manifest, st map[int]transfer.S
 			continue
 		}
 		switch {
-		case git.InGitDir(e.Dst):
+		case git.InGitDir(e.Dst), st[e.ID] == transfer.PresentDifferentInGitDir:
 			repo = append(repo, e.Dst)
 		case st[e.ID] == transfer.PresentDifferent:
 			files = append(files, e.Dst)

@@ -315,6 +315,47 @@ func TestChangedSinceInstallNamesOnlyFilesItCanSpeakFor(t *testing.T) {
 	}
 }
 
+// The driver knows git directories from the manifest only. A ref of a bare
+// repository kept in the working tree, whose HEAD is not in the manifest,
+// reads to it as a working-tree file; the destination, which sees the
+// repository on its disk, answers present-different-in-git-dir. That is a
+// repository change: the stop must not advise moving the file away and
+// running continue, which would install the ref without its objects.
+func TestChangedSinceInstallTakesTheDestinationsWordForAGitDirectory(t *testing.T) {
+	ref := "/r/testdata/r.git/refs/heads/main"
+	m := &transfer.Manifest{Attempt: "attempt-1", Entries: []transfer.Entry{{ID: 1, Dst: ref, Category: session.CatRepo, SHA256: "h1-now"}}}
+	if transfer.NewGitPaths(m).InGitDir(ref) {
+		t.Fatal("fixture: the manifest alone already shows the git directory")
+	}
+	st := map[int]transfer.Status{1: transfer.PresentDifferentInGitDir}
+	p := &Plan{InstalledIDs: []int{1}, InstalledHashes: map[int]string{1: "h1-then"}}
+	r := &runner{p: p, j: &job.Journal{ID: sid}, logf: t.Logf}
+	settled, err := r.settled(context.Background(), m, st)
+	if err != nil || len(settled) != 0 {
+		t.Fatalf("settled = %v, %v; the source changed it, so it is not settled", settled, err)
+	}
+	err = r.changedSinceInstall(m, st, settled)
+	if err == nil {
+		t.Fatal("no stop")
+	}
+	for _, want := range []string{"repository changed", ref, "abandon " + sid + " --delete-destination-files"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "move the destination's copy") {
+		t.Errorf("the stop advises moving a file of a git directory away: %v", err)
+	}
+	// Unchanged on the source and changed on the destination, it is
+	// settled like any present-different file this job installed.
+	// (Already recorded, so settled has nothing to persist: this runner
+	// has no endpoints.)
+	p.InstalledHashes[1], p.SettledIDs = "h1-now", []int{1}
+	if settled, err := r.settled(context.Background(), m, st); err != nil || !settled[1] {
+		t.Errorf("settled = %v, %v; want the ref settled", settled, err)
+	}
+}
+
 // A job planned by a claude-teleport from before attempts has a manifest
 // without one: no destination record can license a replacement for it, so
 // the stop also names that cause, and its remedy.
