@@ -37,7 +37,9 @@ import (
 //
 // When the test ends the server is killed. If the server, or the process
 // it started in one of its panes, is still running 15 seconds later, the
-// test fails and that process is killed.
+// test fails and that process is killed. A process whose start time could
+// not be read (or a server whose pid never came back) is not checked, and
+// the test's log says so.
 func TmuxServer(t testing.TB) (socketPath, socketDir string) {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
@@ -60,7 +62,7 @@ func TmuxServer(t testing.TB) (socketPath, socketDir string) {
 		t.Fatalf("start tmux: %v: %s", err, out)
 	}
 	// Registered before anything else can fail: a started server is killed.
-	var server leftover
+	server := leftover{what: "the tmux server"} // no pid until display-message answers
 	t.Cleanup(func() { stopTmuxServer(t, socketPath, server) })
 	out, err := tmuxCmd(socketPath, "display-message", "-p", "#{pid}").Output()
 	if err != nil {
@@ -190,6 +192,15 @@ func stopTmuxServer(t testing.TB, socketPath string, server leftover) {
 		}
 	} else {
 		t.Logf("%s: whether the test tmux server left processes behind is not checked on %s", t.Name(), runtime.GOOS)
+	}
+	for _, l := range procs {
+		switch {
+		case l.pid <= 1:
+			// TmuxServer failed before display-message gave the server's pid.
+			t.Logf("%s: %s on %s was never identified, so it is not checked for leaks", t.Name(), l.what, socketPath)
+		case l.start == "":
+			t.Logf("%s: %s (pid %d) on %s could not be identified (no start time), so it is not checked for leaks", t.Name(), l.what, l.pid, socketPath)
+		}
 	}
 	tmuxCmd(socketPath, "kill-server").Run()
 	for _, l := range reap(procs, leakWait, startTime, zombie, func(pid int) { syscall.Kill(pid, syscall.SIGKILL) }) {

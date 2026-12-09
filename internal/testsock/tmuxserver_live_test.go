@@ -5,7 +5,9 @@ package testsock
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,10 +21,43 @@ import (
 type recordingTB struct {
 	testing.TB
 	errors []string
+	logs   []string
 }
 
 func (r *recordingTB) Errorf(format string, a ...any) {
 	r.errors = append(r.errors, fmt.Sprintf(format, a...))
+}
+
+func (r *recordingTB) Logf(format string, a ...any) {
+	r.logs = append(r.logs, fmt.Sprintf(format, a...))
+	r.TB.Logf(format, a...)
+}
+
+// A server whose pid never came back, or that could not be identified,
+// is not watched for leaks, and the test's log says so rather than
+// staying quiet. The socket is private and has no server on it, so the
+// tmux commands the cleanup runs find nothing.
+func TestStopTmuxServerLogsWhatItCannotCheck(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	sock := filepath.Join(Dir(t, len("none")), "none")
+	for _, c := range []struct {
+		server leftover
+		want   string
+	}{
+		{leftover{what: "the tmux server"}, "was never identified"},
+		{leftover{pid: os.Getpid(), what: "the tmux server"}, "could not be identified"},
+	} {
+		r := &recordingTB{TB: t}
+		stopTmuxServer(r, sock, c.server)
+		if len(r.errors) != 0 {
+			t.Errorf("%+v: errors %q", c.server, r.errors)
+		}
+		if runtime.GOOS == "linux" && (len(r.logs) != 1 || !strings.Contains(r.logs[0], c.want) || !strings.Contains(r.logs[0], "not checked for leaks")) {
+			t.Errorf("%+v: logs %q, want one saying %q and not checked for leaks", c.server, r.logs, c.want)
+		}
+	}
 }
 
 // A pane process that ignores the hangup outlives its server. The cleanup
