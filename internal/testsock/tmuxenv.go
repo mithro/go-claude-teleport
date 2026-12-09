@@ -2,6 +2,7 @@ package testsock
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,7 +86,9 @@ func HideTmux() (restore func()) {
 // inheritedNoTmux is $TMUX_TMPDIR when it is a directory HideTmux made in
 // another process: named ct-no-tmux-*, directly in one of the places
 // HideTmux makes them, a real directory (not a link) of this user's with
-// mode 0700. Otherwise "".
+// mode 0700, and empty. HideTmux never puts anything in it, so one that
+// has anything in it (a tmux-<uid> with a server's socket) is not taken on
+// its name: it is replaced. Otherwise "".
 func inheritedNoTmux() string {
 	d := os.Getenv("TMUX_TMPDIR")
 	if d == "" || !filepath.IsAbs(d) || !strings.HasPrefix(filepath.Base(d), noTmuxPrefix) {
@@ -103,6 +106,14 @@ func inheritedNoTmux() string {
 		return ""
 	}
 	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		return ""
+	}
+	f, err := os.Open(d)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if _, err := f.Readdirnames(1); err != io.EOF {
 		return ""
 	}
 	return d

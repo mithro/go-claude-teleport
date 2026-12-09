@@ -2,6 +2,7 @@ package testsock
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,6 +153,54 @@ func TestHideTmuxKeepsAParentsDirectory(t *testing.T) {
 			t.Errorf("with TMUX_TMPDIR=%s, HideTmux left %q", other, got)
 		}
 		restore()
+	}
+}
+
+// A ct-no-tmux-* directory with anything in it was not made by HideTmux,
+// whatever its name says: it may hold a tmux server, which must not
+// become reachable by inheriting the directory. It is replaced.
+func TestHideTmuxReplacesAnInheritedDirectoryThatIsNotEmpty(t *testing.T) {
+	uid := os.Getuid()
+	for _, fill := range []string{"socket", "file"} {
+		t.Run(fill, func(t *testing.T) {
+			var parent string
+			for _, base := range append(bases(), os.TempDir()) {
+				if d, err := os.MkdirTemp(base, noTmuxPrefix); err == nil {
+					parent = d
+					break
+				}
+			}
+			if parent == "" {
+				t.Skip("nowhere to make a ct-no-tmux directory")
+			}
+			t.Cleanup(func() { os.RemoveAll(parent) })
+			sock := filepath.Join(parent, fmt.Sprintf("tmux-%d", uid), "default")
+			if err := os.Mkdir(filepath.Dir(sock), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if fill == "socket" {
+				ln, err := net.Listen("unix", sock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { ln.Close() })
+			} else if err := os.WriteFile(sock, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TMUX_TMPDIR", parent)
+			restore := HideTmux()
+			defer restore()
+			got := os.Getenv("TMUX_TMPDIR")
+			if got == parent || !strings.HasPrefix(filepath.Base(got), noTmuxPrefix) {
+				t.Errorf("TMUX_TMPDIR = %q: the non-empty %s was kept", got, parent)
+			}
+			if ownPath(sock) {
+				t.Errorf("ownPath(%q) = true", sock)
+			}
+			if err := TmuxHidden([]string{"TMUX_TMPDIR=" + got, "TMUX=" + sock + ",1,0"}); err == nil {
+				t.Errorf("TmuxHidden accepted TMUX=%s", sock)
+			}
+		})
 	}
 }
 
