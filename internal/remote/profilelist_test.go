@@ -389,38 +389,75 @@ func procfsStat(pid int) ([]byte, error) {
 	return os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 }
 
-// toolProc is one process of the tool: its pid and the start time it had
-// when it was learned. A pid is reused once its process has been reaped;
-// the start time tells the process the test is about from whatever has
-// the number now, so the test neither waits on nor kills a stranger.
+// toolProc is one process of the tool: its pid and its start time. A pid
+// is reused once its process has been reaped; the start time tells the
+// process the test is about from whatever has the number now, so the test
+// neither waits on nor kills a stranger.
 type toolProc struct {
 	pid   int
 	start string
 }
 
-// learnToolProcs turns the pids a fake tool wrote (the tool itself, which
-// leads the group, first) into the processes to watch. The pids are read
-// after the tool was killed, so each must still be in the tool's group to
-// be believed: one already gone, or whose number already belongs to
-// another group, is not watched. A /proc entry that cannot be parsed is an
-// error, not a pass.
-func learnToolProcs(read statReader, pids []int) ([]toolProc, error) {
-	var out []toolProc
-	for _, pid := range pids {
-		raw, err := read(pid)
-		if err != nil {
-			continue // already gone
+// recordProc is the shell with which a fake tool writes down one of its
+// processes WHILE IT IS ALIVE (pid is $$ or $!): a line "pid pgrp session
+// starttime", fields 1, 5, 6 and 22 of /proc/PID/stat (sh, sleep and
+// claude-profile have no space in their names, so cut can count). Every
+// process is watched by what was recorded then, whatever group it is in
+// later. The line goes out in one write: a tool killed half-way leaves it
+// whole or not at all. Only double quotes, so it also fits inside an
+// `sh -c '…'`.
+func recordProc(pid, file string) string {
+	return `echo "$(cut -d " " -f1,5,6,22 /proc/` + pid + `/stat)" >> "` + file + `"`
+}
+
+// recordedProc is one line written by recordProc.
+type recordedProc struct {
+	toolProc
+	pgrp, session int
+}
+
+// parseRecorded reads the lines recordProc wrote. A line that is not four
+// fields is an error, not a pass.
+func parseRecorded(raw []byte) ([]recordedProc, error) {
+	var out []recordedProc
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
 		}
-		st, ok := parseProcStat(raw)
-		if !ok {
-			return nil, fmt.Errorf("process %d: cannot parse %q", pid, raw)
+		f := strings.Fields(line)
+		var r recordedProc
+		var err1, err2, err3 error
+		if len(f) == 4 {
+			r.pid, err1 = strconv.Atoi(f[0])
+			r.pgrp, err2 = strconv.Atoi(f[1])
+			r.session, err3 = strconv.Atoi(f[2])
+			r.start = f[3]
 		}
-		if st.pgrp != pids[0] {
-			continue // gone, and the number is someone else's now
+		if len(f) != 4 || err1 != nil || err2 != nil || err3 != nil {
+			return nil, fmt.Errorf("fixture: bad process record %q", line)
 		}
-		out = append(out, toolProc{pid: pid, start: st.start})
+		out = append(out, r)
 	}
 	return out, nil
+}
+
+// checkToolGroup checks what the fake tool recorded of itself (first) and
+// of its children: the tool ran in a session and process group of its own,
+// and its children in that group.
+func checkToolGroup(recs []recordedProc) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	tool := recs[0]
+	if tool.pgrp != tool.pid || tool.session != tool.pid {
+		return fmt.Errorf("the tool (pid %d) ran in process group %d, session %d: not in a session and group of its own", tool.pid, tool.pgrp, tool.session)
+	}
+	for _, r := range recs[1:] {
+		if r.pgrp != tool.pid {
+			return fmt.Errorf("process %d of the tool ran in process group %d, not the tool's %d", r.pid, r.pgrp, tool.pid)
+		}
+	}
+	return nil
 }
 
 // What one look at a toolProc finds.
@@ -465,9 +502,10 @@ func TestListProfilesTimeoutKillsTheToolsChildren(t *testing.T) {
 	for _, timeout := range []time.Duration{300 * time.Millisecond, time.Second, 3 * time.Second, 10 * time.Second} {
 		profileListTimeout = timeout
 		pids := filepath.Join(t.TempDir(), "pids")
-		// The tool (first: it names the group), a child and a grandchild,
-		// both in the tool's group, then wait.
-		tool := fakeProfileTool(t, "echo $$ >> '"+pids+"'\nsleep 300 &\necho $! >> '"+pids+"'\nsh -c 'sleep 300 & echo $! >> \""+pids+"\"; wait' &\necho $! >> '"+pids+"'\nwait")
+		// The tool (first), a child, and a grandchild with its shell, all
+		// recorded while alive; then wait.
+		tool := fakeProfileTool(t, recordProc("$$", pids)+"\nsleep 300 &\n"+recordProc("$!", pids)+
+			"\nsh -c 'sleep 300 & "+recordProc("$!", pids)+"; wait' &\n"+recordProc("$!", pids)+"\nwait")
 
 		start := time.Now()
 		got := ListProfiles(context.Background(), tool, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
@@ -481,14 +519,20 @@ func TestListProfilesTimeoutKillsTheToolsChildren(t *testing.T) {
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		fields := strings.Fields(string(raw))
-		awaitGone(t, fields)
-		if len(fields) == 4 {
+		recs, err := parseRecorded(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkToolGroup(recs); err != nil {
+			t.Error(err)
+		}
+		awaitGone(t, recs)
+		if len(recs) == 4 {
 			return
 		}
-		t.Logf("the tool was killed after %s before it had started everything (pids %q); again with more time", timeout, fields)
+		t.Logf("the tool was killed after %s before it had started everything (%d of 4 processes recorded); again with more time", timeout, len(recs))
 	}
-	t.Fatal("fixture: the tool never started its child and grandchild (want 4 pids: the tool, child, grandchild, its shell)")
+	t.Fatal("fixture: the tool never started its child and grandchild (want 4 processes: the tool, child, grandchild, its shell)")
 }
 
 // claude-profile lists whatever extra_profiles holds. What is not a real,
@@ -646,44 +690,45 @@ func TestNewClientRelaysTheHelpersWarning(t *testing.T) {
 	}
 }
 
-// waitGone waits for the processes whose ids are in file (n of them, the
-// tool's first) to be gone, as awaitGone does.
-func waitGone(t *testing.T, file string, n int) {
-	t.Helper()
-	var fields []string
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		raw, _ := os.ReadFile(file)
-		if fields = strings.Fields(string(raw)); len(fields) == n {
-			break
-		}
-	}
-	if len(fields) != n {
-		t.Fatalf("fixture: want %d pids, got %q", n, fields)
-	}
-	awaitGone(t, fields)
+// recorded is how many processes recordProc has written to file so far.
+func recorded(file string) int {
+	raw, _ := os.ReadFile(file)
+	return strings.Count(string(raw), "\n")
 }
 
-// awaitGone waits for each of the processes pids (the tool first, as the
-// fake tools write them) to be gone, and reports any that is still running
-// after a generous deadline. Each verdict rests on ONE look: a process seen
-// gone stays gone, and looking again only risks reading a /proc entry that
-// is half torn down.
-func awaitGone(t *testing.T, pids []string) {
+// waitGone waits for the fake tool to have recorded n processes in file
+// (itself first), checks it ran in a group of its own, and waits for them
+// all to be gone, as awaitGone does.
+func waitGone(t *testing.T, file string, n int) {
 	t.Helper()
-	var ids []int
-	for _, f := range pids {
-		pid, err := strconv.Atoi(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, pid)
+	for deadline := time.Now().Add(5 * time.Second); recorded(file) < n && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
 	}
-	procs, err := learnToolProcs(procfsStat, ids)
+	raw, _ := os.ReadFile(file)
+	recs, err := parseRecorded(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(recs) != n {
+		t.Fatalf("fixture: want %d processes recorded, got %q", n, raw)
+	}
+	if err := checkToolGroup(recs); err != nil {
+		t.Error(err)
+	}
+	awaitGone(t, recs)
+}
+
+// awaitGone waits for each of the recorded processes to be gone, and
+// reports any that is still running after a generous deadline. Every one
+// is watched, by the pid and start time it had when it was recorded,
+// wherever it is now. Each verdict rests on ONE look: a process seen gone
+// stays gone, and looking again only risks reading a /proc entry that is
+// half torn down.
+func awaitGone(t *testing.T, recs []recordedProc) {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for _, p := range procs {
+	for _, r := range recs {
+		p := r.toolProc
 		for look := p.look(procfsStat); look != procGone; look = p.look(procfsStat) {
 			if time.Now().After(deadline) {
 				t.Errorf("process %d of the tool is still running", p.pid)
@@ -737,21 +782,33 @@ func TestToolProcDecisions(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}
-	// Learning: the tool (100) leads the group. 101 is running in it, 102
-	// is already gone, 103's number already belongs to another group.
-	stats[100] = fakeStat(100, 'S', 100, "500")
-	stats[101] = fakeStat(101, 'S', 100, "501")
-	stats[103] = fakeStat(103, 'S', 900, "999")
-	procs, err := learnToolProcs(read, []int{100, 101, 102, 103})
+	// What a fake tool records: the tool (100) leading its own session and
+	// group, then its children in that group.
+	recs, err := parseRecorded([]byte("100 100 100 500\n101 100 100 501\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []toolProc{{100, "500"}, {101, "501"}}; fmt.Sprint(procs) != fmt.Sprint(want) {
-		t.Errorf("learned %v, want %v", procs, want)
+	if want := []recordedProc{{toolProc{100, "500"}, 100, 100}, {toolProc{101, "501"}, 100, 100}}; fmt.Sprint(recs) != fmt.Sprint(want) {
+		t.Errorf("parsed %v, want %v", recs, want)
 	}
-	stats[104] = []byte("garbage")
-	if _, err := learnToolProcs(read, []int{100, 104}); err == nil {
-		t.Error("an unparseable stat must fail the test, not pass it")
+	if err := checkToolGroup(recs); err != nil {
+		t.Errorf("a tool in a group of its own: %v", err)
+	}
+	for _, bad := range []string{"100 100 100\n", "100 100 x 500\n", "garbage\n"} {
+		if _, err := parseRecorded([]byte(bad)); err == nil {
+			t.Errorf("a bad record %q must fail the test, not pass it", bad)
+		}
+	}
+	// A tool that ran without Setsid is in its parent's group and session;
+	// one that left them, or a child that left the tool's group, is caught.
+	for _, c := range []string{"100 7 7 500\n", "100 100 7 500\n", "100 100 100 500\n101 7 7 501\n"} {
+		recs, err := parseRecorded([]byte(c))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checkToolGroup(recs) == nil {
+			t.Errorf("records %q must fail the group check", c)
+		}
 	}
 
 	p := toolProc{pid: 101, start: "501"}
@@ -794,7 +851,7 @@ func TestToolProcDecisions(t *testing.T) {
 // started are killed at once.
 func TestListProfilesStopsWhenTheCommandIsCancelled(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
-	tool := fakeProfileTool(t, "echo $$ >> '"+pids+"'\nsleep 300 &\necho $! >> '"+pids+"'\nwait")
+	tool := fakeProfileTool(t, recordProc("$$", pids)+"\nsleep 300 &\n"+recordProc("$!", pids)+"\nwait")
 	ctx, cancel := context.WithCancel(context.Background())
 	// Cancel once the tool has started its child, not after a fixed time: on
 	// a loaded machine the shell may not have got that far in 300ms.
@@ -802,7 +859,7 @@ func TestListProfilesStopsWhenTheCommandIsCancelled(t *testing.T) {
 	go func() {
 		defer cancel()
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if raw, _ := os.ReadFile(pids); len(strings.Fields(string(raw))) == 2 {
+			if recorded(pids) >= 2 {
 				break
 			}
 		}
@@ -831,14 +888,14 @@ func TestListProfilesToolDiesWithTheProcessThatAskedIt(t *testing.T) {
 		t.Skip("the parent-death signal is Linux's")
 	}
 	pids := filepath.Join(t.TempDir(), "pids")
-	tool := fakeProfileTool(t, "echo $$ >> '"+pids+"'\nexec sleep 300")
+	tool := fakeProfileTool(t, recordProc("$$", pids)+"\nexec sleep 300")
 	cmd := osexec.Command(os.Args[0], "-test.run=^TestListProfilesToolDiesWithTheProcessThatAskedIt$")
 	cmd.Env = append(os.Environ(), "TELEPORT_TEST_HUNG_TOOL="+tool)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if raw, _ := os.ReadFile(pids); len(strings.Fields(string(raw))) == 1 {
+		if recorded(pids) >= 1 {
 			break
 		}
 	}
