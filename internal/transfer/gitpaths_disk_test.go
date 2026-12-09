@@ -78,6 +78,55 @@ func TestAGitDirectoryOnDiskNeedsAValidHEAD(t *testing.T) {
 	}
 }
 
+// git follows a symlink for objects and refs (it asks access(X_OK) of
+// them), so one that leads to a directory counts; one that leads nowhere,
+// or to a file, does not. Each case checked against git 2.47.
+func TestObjectsAndRefsMayBeSymlinksToDirectories(t *testing.T) {
+	for name, tc := range map[string]struct {
+		link   string // "objects" or "refs": made a symlink, the other a directory
+		target string // "dir", "file" or "missing"
+		want   bool
+	}{
+		"objects -> directory": {"objects", "dir", true},
+		"refs -> directory":    {"refs", "dir", true},
+		"objects -> nothing":   {"objects", "missing", false},
+		"refs -> nothing":      {"refs", "missing", false},
+		"objects -> file":      {"objects", "file", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "fixture")
+			store := filepath.Join(root, "store")
+			for _, d := range []string{dir, store} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, filepath.Join(dir, "HEAD"), "ref: refs/heads/main\n")
+			other := map[string]string{"objects": "refs", "refs": "objects"}[tc.link]
+			if err := os.Mkdir(filepath.Join(dir, other), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(store, tc.link)
+			switch tc.target {
+			case "dir":
+				if err := os.Mkdir(target, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "file":
+				writeFile(t, target, "not a directory")
+			}
+			if err := os.Symlink(target, filepath.Join(dir, tc.link)); err != nil {
+				t.Fatal(err)
+			}
+			g := DestGitPaths(&Manifest{Roots: declRoots(root)}, t.TempDir())
+			if got := g.InGitDir(filepath.Join(dir, "data.txt")); got != tc.want {
+				t.Errorf("InGitDir = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Only directories below the entry's declared root are asked about on
 // disk: the root itself, and what holds it, are not part of the transfer.
 func TestTheDiskIsAskedOnlyBelowTheRoot(t *testing.T) {

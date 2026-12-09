@@ -172,12 +172,12 @@ func (g *GitPaths) InGitDir(dst string) bool {
 
 // gitDirOnDisk reports, for a GitPaths that looks at the disk, whether dir
 // is a git directory here, by the test git itself applies to a candidate
-// directory: the directories objects and refs, and a HEAD that is either a
-// symbolic ref ("ref: refs/…", or a symlink into refs/) or begins with an
-// object id (40 hex digits or more). A HEAD file with other content does
-// not make one, so
-// an ordinary directory that happens to hold files of those names is not
-// taken for a repository.
+// directory: objects and refs that are directories (or symlinks to
+// directories: git follows them), and a HEAD that is either a symbolic ref
+// ("ref: refs/…", or a symlink into refs/) or begins with an object id (40
+// hex digits or more). A HEAD file with other content does not make one,
+// so an ordinary directory that happens to hold files of those names is
+// not taken for a repository.
 func (g *GitPaths) gitDirOnDisk(dir string) bool {
 	if !g.onDisk {
 		return false
@@ -192,8 +192,12 @@ func (g *GitPaths) gitDirOnDisk(dir string) bool {
 	return is
 }
 
+// isDirAt reports whether path is a directory, following a symlink as git
+// does for objects and refs (TestObjectsAndRefsMayBeSymlinksToDirectories,
+// checked against git 2.47). HEAD is not asked this: validHEAD reads it
+// without following.
 func isDirAt(path string) bool {
-	st, err := os.Lstat(path)
+	st, err := os.Stat(path)
 	return err == nil && st.IsDir()
 }
 
