@@ -101,7 +101,10 @@ var Version = "dev"
 // destination's copy is still exactly what this job's install placed, per
 // the destination's own installed.json, so the newer copy may replace it);
 // the source's tar stream sends an update-candidate; install places a
-// staged-update and reports it in InstallReport.UpdatedIDs. An older
+// staged-update and reports it in InstallReport.UpdatedIDs. A third status,
+// present-different-in-git-dir, is present-different with its reason (the
+// destination counts the file as part of a git directory, so it is never
+// replaced); an older driver would not know it. An older
 // destination never produces the statuses (the file stays
 // present-different and install stops, as before); an older source would not
 // send an update-candidate, leaving the transfer step waiting for a file
