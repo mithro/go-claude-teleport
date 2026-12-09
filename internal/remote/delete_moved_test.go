@@ -48,13 +48,24 @@ func newMovedFixture(t *testing.T, opts LocalOptions, rels ...string) *movedFixt
 func newMovedFixtureIn(t *testing.T, opts LocalOptions, name string, rels ...string) *movedFixture {
 	t.Helper()
 	p := testPaths(t)
+	from := ""
+	if name != "" {
+		from = filepath.Join(p.Home, ".claude-"+name)
+	}
+	return newMovedFixtureAt(t, p, opts, from, rels...)
+}
+
+// newMovedFixtureAt installs into the config dir from of the host p ("" is
+// p's own), which is made a config dir (a .claude.json) if it is not one.
+func newMovedFixtureAt(t *testing.T, p session.Paths, opts LocalOptions, from string, rels ...string) *movedFixture {
+	t.Helper()
 	if opts.ProcRoot == "" {
 		opts.ProcRoot = "/proc"
 	}
 	f := &movedFixture{t: t, p: p, l: NewLocal(p, "x", opts), pcb: filepath.Join(p.Home, ".claude-pcb")}
 	f.from = p.ConfigDir
-	if name != "" {
-		f.from = filepath.Join(p.Home, ".claude-"+name)
+	if from != "" {
+		f.from = from
 		if err := os.MkdirAll(f.from, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -343,6 +354,74 @@ func TestLocalDeleteInstalledWhenTheOldConfigDirIsGone(t *testing.T) {
 			}
 			if again, err := f.l.DeleteInstalled(ctx, f.followed(), []int{1, 2, 3, 4}, f.moved()); err != nil || len(again) != 0 {
 				t.Errorf("retry: %v %v", again, err)
+			}
+		})
+	}
+}
+
+// The config dirs a move may come from are the ones the host's
+// claude-profile lists, not the ~/.claude-NAME pattern: an extra profile
+// outside it counts, and so does a ~/.claude the tool hides (a job may
+// have been installed there by name). Both are checked for a live session
+// and cleaned up, as any other config dir is.
+func TestLocalDeleteInstalledFromAConfigDirOfTheToolsList(t *testing.T) {
+	ctx := context.Background()
+	transcript, left := sid+".jsonl", sid+"/left.txt"
+	// host is a destination whose claude-profile lists pcb and far (a
+	// directory outside ~/.claude-NAME) and hides default.
+	host := func(t *testing.T) (session.Paths, string) {
+		p := testPaths(t)
+		far := filepath.Join(p.Home, "elsewhere", "far")
+		pcb := filepath.Join(p.Home, ".claude-pcb")
+		for _, d := range []string{far, pcb} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tool := printing(t, listJSON("far", far, "pcb", pcb))
+		p.Profiles = session.NewProfileSource(func() session.ProfileListing {
+			return ListProfiles(context.Background(), tool, p.Home, []string{"HOME=" + p.Home, "PATH=/usr/bin:/bin"})
+		})
+		return p, far
+	}
+	for _, which := range []string{"extra profile", "hidden default"} {
+		t.Run(which, func(t *testing.T) {
+			from := func(p session.Paths, far string) string {
+				if which == "extra profile" {
+					return far
+				}
+				return "" // p's own ~/.claude
+			}
+			// A Claude still running the session where it was moved out of.
+			p, far := host(t)
+			live := newMovedFixtureAt(t, p, LocalOptions{ProcRoot: fakeProcRoot(t, [][4]string{{"5150", "1", "claude", "claude\x00"}})}, from(p, far), transcript, left)
+			live.move(transcript)
+			old := p.WithConfigDir(live.from)
+			if err := os.MkdirAll(old.SessionsDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeRegistry(t, old, 5150, "idle", "")
+			live.root()
+			got, err := live.l.DeleteInstalled(ctx, live.followed(), []int{1, 2}, live.moved())
+			var re *Error
+			if !errors.As(err, &re) || re.Code != "conflict" || !strings.Contains(re.Message, "still running") || len(got) != 0 {
+				t.Fatalf("a session running in %s: %v %v", live.from, got, err)
+			}
+
+			// Nothing running: the moved file goes where it is now, and the
+			// one left behind where the job wrote it.
+			p, far = host(t)
+			f := newMovedFixtureAt(t, p, LocalOptions{}, from(p, far), transcript, left)
+			f.move(transcript)
+			f.root()
+			deleted, err := f.l.DeleteInstalled(ctx, f.followed(), []int{1, 2}, f.moved())
+			if err != nil {
+				t.Fatalf("%s must be accepted as the old config dir: %v", f.from, err)
+			}
+			for _, gone := range []string{filepath.Join(f.newDir, transcript), filepath.Join(f.oldDir, left)} {
+				if lexists(gone) {
+					t.Errorf("%s must be deleted (deleted %v)", gone, deleted)
+				}
 			}
 		})
 	}

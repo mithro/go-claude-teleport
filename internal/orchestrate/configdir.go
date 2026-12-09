@@ -34,11 +34,34 @@ func Bind(ctx context.Context, o Options, src, dst remote.Endpoint) error {
 	return nil
 }
 
+// useConfigDir roots ep at dir. The endpoint is told even when it is
+// there already: being told is what makes the directory the endpoint's
+// own where the host's claude-profile hides it (a $HOME/.claude every
+// helper starts at), and `continue` and `abandon` of a job in such a
+// directory need exactly that.
 func useConfigDir(ctx context.Context, ep remote.Endpoint, dir string) error {
-	if dir == "" || sameDir(ep.Paths().ConfigDir, dir) {
+	if dir == "" {
 		return nil
 	}
-	return ep.UseConfigDir(ctx, dir)
+	return ep.UseConfigDir(ctx, filepath.Clean(dir))
+}
+
+// BindSourceChoice roots the source endpoint at the config dir the user
+// named for it (--source-config-dir with --from; with --to the source is
+// this machine and --config-dir did it already), before the session is
+// looked for: it is how a session in a directory the source hides is
+// reached. Nothing to do when none was named.
+func BindSourceChoice(ctx context.Context, o Options, src remote.Endpoint) error {
+	if o.Direction != "from" || o.SourceConfigDir == "" {
+		return nil
+	}
+	if err := useConfigDir(ctx, src, o.SourceConfigDir); err != nil {
+		if msg, ok := refusalMessage(err); ok {
+			return refusef("--source-config-dir: %s", msg)
+		}
+		return fmt.Errorf("source config dir: %w", err)
+	}
+	return nil
 }
 
 func sameDir(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
@@ -63,24 +86,17 @@ func holds(profiles []session.Profile, dir string, known []session.Profile) bool
 	return false
 }
 
-// profileAlias finds a named, non-default profile that is the same real
-// directory as dir, according to the host's own list.
-func profileAlias(known []session.Profile, dir string) (session.Profile, bool) {
-	real := ""
+// listedAt is the entries of a host's list of profiles for the config
+// dir dir: none when the host does not list it, several when it has the
+// directory under more than one name.
+func listedAt(known []session.Profile, dir string) []session.Profile {
+	var out []session.Profile
 	for _, k := range known {
 		if sameDir(k.Dir, dir) {
-			real = k.Real
+			out = append(out, k)
 		}
 	}
-	if real == "" {
-		return session.Profile{}, false
-	}
-	for _, k := range known {
-		if !k.Default && k.Name != "" && k.Real == real && !sameDir(k.Dir, dir) {
-			return k, true
-		}
-	}
-	return session.Profile{}, false
+	return out
 }
 
 func profileDirs(profiles []session.Profile) string {
@@ -91,9 +107,25 @@ func profileDirs(profiles []session.Profile) string {
 	return strings.Join(dirs, ", ")
 }
 
+// usableLabels names the profiles of a host that claude-profile's
+// launcher will start a session in: every one but ~/.claude and the
+// reserved ones.
+func usableLabels(profiles []session.Profile, home string) string {
+	var ok []session.Profile
+	for _, p := range profiles {
+		if p.Name != "" && !p.Default && !p.Reserved && !sameDir(p.Dir, session.DefaultConfigDir(home)) {
+			ok = append(ok, p)
+		}
+	}
+	return session.ProfileLabels(ok)
+}
+
 // describeDir names a config dir for a message: "DIR (profile NAME)".
-func describeDir(home, dir string) string {
-	if name := session.ProfileName(home, dir); name != "" {
+// known is the list of profiles of the host the directory is on
+// (HostInfo.Profiles): only that host knows what its claude-profile
+// configuration calls a directory.
+func describeDir(known []session.Profile, home, dir string) string {
+	if name := session.NameOfDir(known, home, dir); name != "" {
 		return fmt.Sprintf("%s (profile %s)", dir, name)
 	}
 	return dir
@@ -128,8 +160,9 @@ type DestChoice struct {
 	// being considered.
 	SessionID session.ID
 	Located   []session.Profile
-	// SourceProfile is the name of the source's profile ("" when its
-	// config dir follows no naming convention).
+	// SourceProfile is the name the SOURCE host gives the session's config
+	// dir (session.NameOfDir over its HostInfo.Profiles); "" when it has
+	// none there.
 	SourceProfile string
 	// DestProfile and DestConfigDir are what the user asked for.
 	DestProfile, DestConfigDir string
@@ -149,10 +182,21 @@ type DestChoice struct {
 // Refused (a *RefusedError), with the profiles to choose from, when the
 // answer cannot work: an unknown profile, a session that already lives
 // somewhere else than the user asked for, one that lives in several
-// places, and the default config dir of a host whose `claude` is
-// claude-profile's launcher — it keeps ~/.claude for Claude Desktop and
-// will not resume a session there, so the teleport would get all the way
-// to its start step and fail.
+// places, and a default that the destination's claude-profile hides
+// (nobody chose it).
+//
+// On a host whose `claude` is claude-profile's launcher more is refused,
+// because the launcher decides what can be resumed and the teleport would
+// otherwise get all the way to its start step and fail there:
+//   - ~/.claude, and any profile that is the same directory under another
+//     name or lies inside it ("reserved" in claude-profile's list): the
+//     launcher keeps them for Claude Desktop and starts nothing there
+//     (its internal/cli/launcher.go: "nothing is started in Claude
+//     Desktop's"). There is no name such a directory can be resumed
+//     under, so it is never swapped for one;
+//   - a directory that is not a profile in the launcher's own list (one
+//     it hides, named with --dest-config-dir): its --resume looks the
+//     session up in its own profiles only, and would not find it.
 func ChooseDestConfigDir(c DestChoice) (dir, why string, err error) {
 	host, home, profiles, located, id := c.Host, c.Home, c.Profiles, c.Located, c.SessionID
 	var want string
@@ -170,7 +214,7 @@ func ChooseDestConfigDir(c DestChoice) (dir, why string, err error) {
 	case want != "":
 		if len(located) > 0 && !holds(located, want, profiles) {
 			return "", "", refusef("session %s already exists on %s in %s; installing it into %s as well would fork it. Teleport into the profile that has it, or move it first (claude-profile migrate --move)",
-				id.Short(), host, profileDirs(located), describeDir(home, want))
+				id.Short(), host, profileDirs(located), describeDir(profiles, home, want))
 		}
 	case len(located) == 1:
 		want, why = located[0].Dir, "the session already exists there"
@@ -186,30 +230,50 @@ func ChooseDestConfigDir(c DestChoice) (dir, why string, err error) {
 			if srcName != "" && srcName != session.DefaultProfile {
 				why = fmt.Sprintf("the destination's own default: it has no profile %q", srcName)
 			}
+			// The default nobody named, on a host that does not count it
+			// among its profiles: claude-profile hides it there
+			// (ignore_profiles). What is hidden is not chosen unasked.
+			if len(listedAt(profiles, want)) == 0 {
+				return "", "", refusef("%s is the default config dir on %s, and claude-profile hides it there; say where the session should go with --dest-profile NAME (profiles on %s: %s) or --dest-config-dir DIR",
+					want, host, host, session.ProfileLabels(profiles))
+			}
 		}
 	}
-	// Under claude-profile's launcher the name matters: ~/.claude is
-	// reserved, but the very same directory may also be a profile
-	// (~/.claude a symlink to ~/.claude-work). When nobody asked for the
-	// default by name, use the name that can be resumed.
-	if c.Launcher && sameDir(want, session.DefaultConfigDir(home)) && c.DestConfigDir == "" && c.DestProfile == "" {
-		if alias, ok := profileAlias(profiles, want); ok {
-			want, why = alias.Dir, why+fmt.Sprintf(" (profile %s is the same directory as %s)", alias.Name, session.DefaultConfigDir(home))
+	if c.Launcher {
+		at := listedAt(profiles, want)
+		reserved, usable := sameDir(want, session.DefaultConfigDir(home)), false
+		alias := ""
+		for _, k := range at {
+			if k.Reserved && !k.Default {
+				reserved, alias = true, k.Name
+			}
+			usable = usable || k.Name != ""
 		}
-	}
-	if c.Launcher && sameDir(want, session.DefaultConfigDir(home)) {
-		msg := fmt.Sprintf("`claude` on %s is claude-profile, which keeps %s for Claude Desktop and will not resume a session there; choose a profile with --dest-profile NAME (profiles on %s: %s)",
-			host, want, host, session.ProfileLabels(profiles))
-		if holds(located, want, profiles) {
-			msg += fmt.Sprintf(". The session is already in %s: move it into a profile first (claude-profile migrate --move --from default --to NAME %s)", want, id)
+		switch {
+		case reserved:
+			what := want
+			if alias != "" && !sameDir(want, session.DefaultConfigDir(home)) {
+				what = fmt.Sprintf("%s (profile %s: it is %s under another name, or inside it)", want, alias, session.DefaultConfigDir(home))
+			}
+			msg := fmt.Sprintf("`claude` on %s is claude-profile, which keeps %s for Claude Desktop and will not resume a session there; choose a profile with --dest-profile NAME (profiles on %s: %s)",
+				host, what, host, usableLabels(profiles, home))
+			if holds(located, want, profiles) {
+				msg += fmt.Sprintf(". The session is already in %s: move it into a profile first (claude-profile migrate --move --from default --to NAME %s)", want, id)
+			}
+			return "", "", refusef("%s", msg)
+		case !usable:
+			return "", "", refusef("`claude` on %s is claude-profile, which resumes a session only in a profile of its own list, and %s is not one (it is hidden there, or was never a profile); choose a profile with --dest-profile NAME (profiles on %s: %s)",
+				host, want, host, usableLabels(profiles, home))
 		}
-		return "", "", refusef("%s", msg)
 	}
 	return want, why, nil
 }
 
 // DescribeDir names a config dir for a message: "DIR (profile NAME)".
-func DescribeDir(home, dir string) string { return describeDir(home, dir) }
+// known is the list of profiles of the host the directory is on.
+func DescribeDir(known []session.Profile, home, dir string) string {
+	return describeDir(known, home, dir)
+}
 
 // bindDest chooses the destination's config dir (ChooseDestConfigDir),
 // roots the destination endpoint there and records the choice and the
@@ -223,7 +287,10 @@ func (p *Plan) bindDest(ctx context.Context, o Options, dst remote.Endpoint) err
 		Host: p.DestInfo.Hostname, Home: p.DestInfo.Home, Profiles: p.DestInfo.Profiles,
 		Launcher: p.DestInfo.ClaudeIsProfileLauncher, Default: dst.Paths().ConfigDir,
 		SessionID: p.Session.ID, Located: located,
-		SourceProfile: session.ProfileName(p.SourceInfo.Home, p.Options.SourceConfigDir),
+		// The source's name for its directory, which its own list of
+		// profiles carries: an extra_profiles entry has a name its path
+		// does not show.
+		SourceProfile: session.NameOfDir(p.SourceInfo.Profiles, p.SourceInfo.Home, p.Options.SourceConfigDir),
 		DestProfile:   o.DestProfile, DestConfigDir: o.DestConfigDir,
 	})
 	if err != nil {
@@ -276,7 +343,7 @@ func adoptMovedSession(ctx context.Context, p *Plan, j *job.Journal, src, dst re
 			p.Session.ID.Short(), cur, host, len(located), profileDirs(located), p.JobID)
 	}
 	to := located[0].Dir
-	logf("session %s is no longer in %s on %s: it was moved to %s. Following it there instead of installing a second copy.", p.Session.ID.Short(), cur, host, describeDir(home, to))
+	logf("session %s is no longer in %s on %s: it was moved to %s. Following it there instead of installing a second copy.", p.Session.ID.Short(), cur, host, describeDir(p.DestInfo.Profiles, home, to))
 	if err := dst.UseConfigDir(ctx, to); err != nil {
 		return fmt.Errorf("follow the session to %s: %w", to, err)
 	}

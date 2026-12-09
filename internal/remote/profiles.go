@@ -60,65 +60,122 @@ var profileOps = map[string]handler{
 // The directory comes from the driver, which on the destination means
 // from the other host. It is therefore only ever one this host already
 // has (session.Paths.KnownConfigDir): the one its own environment named,
-// $HOME/.claude, or a ~/.claude-NAME that Claude Code has used. Accepting
-// any path would let a source decide where a destination writes "session
-// files", which every other destination-side check exists to prevent.
+// $HOME/.claude, a ~/.claude-NAME that Claude Code has used, or whatever
+// this host's own claude-profile lists as a profile, wherever it is.
+// Accepting any path would let a source decide where a destination writes
+// "session files", which every other destination-side check exists to
+// prevent.
+//
+// A profile that claude-profile hides (ignore_profiles) is not offered, but
+// it is accepted here: the gate asks whether the directory is a Claude config dir of
+// this host, and it still is (see KnownConfigDir for the argument).
 func (l *Local) UseConfigDir(ctx context.Context, dir string) error {
 	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return &Error{Code: "usage", Message: fmt.Sprintf("use-config-dir: %q is not an absolute, clean path", dir)}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	known := false
-	for _, p := range l.allPathsLocked() {
-		if filepath.Clean(p.ConfigDir) == dir {
-			known = true
+	if dir != filepath.Clean(l.base.ConfigDir) && !l.paths.KnownConfigDir(dir) {
+		msg := fmt.Sprintf("%s is not a Claude config dir on %s (known: %s); a profile must exist — be one `claude-profile list` shows there, or a ~/.claude-NAME Claude Code has used — before a session can be put in it",
+			dir, l.Hostname, session.ProfileLabels(l.allProfilesLocked()))
+		// The one place a claude-profile that could not be asked on THIS
+		// host can be said to a driver on another: the refusal it most
+		// likely caused.
+		if w := l.base.Profiles.Listing().Warning; w != "" {
+			msg += ". Note: " + w
 		}
+		return &Error{Code: "refused", Message: msg}
 	}
-	if !known {
-		return &Error{Code: "refused", Message: fmt.Sprintf("%s is not a Claude config dir on %s (known: %s); a profile must exist — and have been used by Claude Code — before a session can be put in it",
-			dir, l.Hostname, session.ProfileLabels(profilesOf(l.allPathsLocked())))}
-	}
+	// Either way the result is Named (session.Paths.WithConfigDir): the
+	// driver chose this directory, so it is the endpoint's own for every
+	// op — Hello, ResolveSession, ListSessions, LocateSession — even where
+	// it is a $HOME/.claude the host's claude-profile hides.
 	if dir == filepath.Clean(l.base.ConfigDir) {
-		l.paths = l.base // exactly as the environment had it
+		l.paths = l.base.WithConfigDir(dir) // the paths exactly as the environment had them
 	} else {
 		l.paths = l.paths.WithConfigDir(dir)
 	}
 	return nil
 }
 
-// allPathsLocked is every config dir of this host, the current one first:
-// what discovery finds from where the endpoint is now, plus the one it
-// was created with. l.mu must be held.
+// allPathsLocked is allProfilesLocked as Paths, each directory once.
+// l.mu must be held.
 func (l *Local) allPathsLocked() []session.Paths {
-	all := l.paths.AllPaths()
-	for _, p := range all {
-		if filepath.Clean(p.ConfigDir) == filepath.Clean(l.base.ConfigDir) {
-			return all
+	seen := map[string]bool{}
+	var all []session.Paths
+	for _, pr := range l.allProfilesLocked() {
+		dir := filepath.Clean(pr.Dir)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		switch dir {
+		case filepath.Clean(l.paths.ConfigDir):
+			all = append(all, l.paths)
+		case filepath.Clean(l.base.ConfigDir):
+			all = append(all, l.base)
+		default:
+			all = append(all, l.paths.WithConfigDir(dir))
 		}
 	}
-	return append(all, l.base)
+	return all
 }
 
 func (l *Local) allProfiles() []session.Profile {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return profilesOf(l.allPathsLocked())
+	return l.allProfilesLocked()
 }
 
-func profilesOf(all []session.Paths) []session.Profile {
-	out := make([]session.Profile, 0, len(all))
-	for _, p := range all {
-		out = append(out, p.Profile())
+// allProfilesLocked is every profile of this host under every name it has
+// (session.Paths.AllProfiles: one directory can have two), with the config
+// dir the endpoint is rooted at first and the one it was created with
+// among them. l.mu must be held.
+//
+// The exception is a $HOME/.claude that the host's claude-profile hides
+// (session.Paths.OwnHidden). An endpoint starts there when its environment
+// names nothing — every remote helper does — and that is not a choice
+// anybody made: it is then neither searched nor reported. Once something
+// has named it (UseConfigDir) it is the endpoint's own like any other.
+func (l *Local) allProfilesLocked() []session.Profile {
+	out := l.paths.AllProfiles()
+	has := func(dir string) bool {
+		for _, p := range out {
+			if filepath.Clean(p.Dir) == filepath.Clean(dir) {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(l.base.ConfigDir) && !l.base.OwnHidden() {
+		out = append(out, l.base.Profile())
 	}
 	return out
 }
 
 // LocateSession lists the config dirs on this host holding a transcript
 // for id (session.LocateSession).
+//
+// It looks in one directory more than is searched or reported otherwise:
+// a $HOME/.claude that the host's claude-profile hides. The question here
+// is whether putting the session somewhere would make a SECOND copy of
+// it, and a copy in $HOME/.claude is one a plain `claude --resume` there
+// finds, hidden or not. Looking is not offering.
 func (l *Local) LocateSession(ctx context.Context, id session.ID) ([]session.Profile, error) {
 	l.mu.Lock()
 	all := l.allPathsLocked()
+	def := session.DefaultConfigDir(l.base.Home)
+	found := false
+	for _, p := range all {
+		found = found || filepath.Clean(p.ConfigDir) == def
+	}
+	if !found {
+		if filepath.Clean(l.base.ConfigDir) == def {
+			all = append(all, l.base)
+		} else {
+			all = append(all, l.paths.WithConfigDir(def))
+		}
+	}
 	l.mu.Unlock()
 	return session.LocateSessionIn(all, id)
 }

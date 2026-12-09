@@ -66,12 +66,16 @@ func (a *app) teleportOptions(f teleportFlags, args []string) (orchestrate.Optio
 		o.Direction, o.Target = "from", f.From
 	}
 	o.DestProfile = f.DestProfile
+	if f.SourceConfigDir != "" {
+		o.SourceConfigDir = filepath.Clean(f.SourceConfigDir)
+	}
 	if f.DestConfigDir != "" {
 		o.DestConfigDir = filepath.Clean(f.DestConfigDir)
 	}
 	// With --from this host is the destination, so --config-dir (the local
 	// config dir) says where the session goes, exactly as it says where a
-	// session comes from with --to.
+	// session comes from with --to. validate refuses it beside --dest-profile
+	// or a different --dest-config-dir, so nothing given is dropped here.
 	if o.Direction == "from" && a.configDir != "" && o.DestProfile == "" && o.DestConfigDir == "" {
 		o.DestConfigDir = filepath.Clean(a.configDir)
 	}
@@ -113,6 +117,10 @@ func (a *app) teleport(ctx context.Context, o orchestrate.Options, dryRun bool) 
 	}
 	src, dst, closeFn, err := a.endpoints(ctx, o)
 	if err != nil {
+		return a.fail(err)
+	}
+	if err := orchestrate.BindSourceChoice(ctx, o, src); err != nil {
+		closeFn()
 		return a.fail(err)
 	}
 	sess, err := src.ResolveSession(ctx, o.Selector)
@@ -250,6 +258,13 @@ func continueFlags(stored, given orchestrate.Options, liveRunner bool) (notes []
 	}
 	if given.DestConfigDir != "" && given.DestConfigDir != stored.DestConfigDir {
 		notes = append(notes, fmt.Sprintf("  --dest-config-dir %s: this job was planned against %s and keeps it (abandon it to start over elsewhere)", given.DestConfigDir, storedConfigDir(stored)))
+	}
+	if given.SourceConfigDir != "" && given.SourceConfigDir != stored.SourceConfigDir {
+		was := stored.SourceConfigDir
+		if was == "" {
+			was = "the source's default config dir"
+		}
+		notes = append(notes, fmt.Sprintf("  --source-config-dir %s: this job was planned against the session in %s and keeps it (abandon it to start over elsewhere)", given.SourceConfigDir, was))
 	}
 	if given.TmuxSocket != "" && given.TmuxSocket != stored.TmuxSocket {
 		was := stored.TmuxSocket
@@ -657,6 +672,10 @@ func newInternalRunnerCmd(a *app) *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
 			defer stop()
+			// The signal no longer ends the process by itself: a
+			// claude-profile being waited for must not hold the runner up.
+			_, stopTool := a.profileToolContext()
+			defer context.AfterFunc(ctx, stopTool)()
 			logf := func(format string, v ...any) {
 				fmt.Fprintf(a.stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, v...))
 			}

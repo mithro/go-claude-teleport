@@ -54,6 +54,9 @@ func Preflight(ctx context.Context, o Options, src, dst remote.Endpoint, jobID s
 		return nil, refusef("claude is not installed on %s", p.DestInfo.Hostname)
 	}
 
+	if err := BindSourceChoice(ctx, o, src); err != nil {
+		return nil, err
+	}
 	if p.Session, err = src.ResolveSession(ctx, o.Selector); err != nil {
 		return nil, err
 	}

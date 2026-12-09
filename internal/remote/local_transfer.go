@@ -207,6 +207,7 @@ func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids [
 	}
 	l.mu.Lock()
 	all := l.allPathsLocked()
+	own := l.paths
 	l.mu.Unlock()
 	var old *session.Paths
 	for _, p := range all {
@@ -214,6 +215,13 @@ func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids [
 			q := p
 			old = &q
 		}
+	}
+	// A directory this host's claude-profile hides is still one of its
+	// config dirs (the gate UseConfigDir applies): a job may have been
+	// installed there by name, and moved out since.
+	if old == nil && own.KnownConfigDir(moved.From) {
+		q := own.WithConfigDir(moved.From)
+		old = &q
 	}
 	if old == nil {
 		// Gone altogether (the profile was removed or renamed after the
@@ -227,7 +235,7 @@ func (l *Local) DeleteInstalled(ctx context.Context, m *transfer.Manifest, ids [
 		}
 		// There, but not a config dir: a claim nobody honest makes.
 		return nil, &Error{Code: "refused", Message: fmt.Sprintf("delete-installed: %s is not a Claude config dir on %s (known: %s), so nothing can have been moved out of it; nothing was deleted",
-			moved.From, l.Hostname, session.ProfileLabels(profilesOf(all)))}
+			moved.From, l.Hostname, session.ProfileLabels(l.allProfiles()))}
 	}
 	if reg, ok, err := procx.RegistryForSession(old.SessionsDir(), session.ID(m.SessionID)); err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -279,7 +287,10 @@ func (l *Local) ListSessions(ctx context.Context) ([]SessionSummary, error) {
 	// Every config dir on the host, not just the one this endpoint is
 	// rooted at: a session lives in exactly one profile, and a listing
 	// that showed only $HOME/.claude's would hide all the others.
-	all := l.paths.DistinctPaths()
+	// They are the directories Hello reports (allPathsLocked).
+	l.mu.Lock()
+	all := session.DistinctPaths(l.allPathsLocked())
+	l.mu.Unlock()
 	// running is keyed by config dir as well as session id: a session that
 	// was copied between profiles is running in ONE of them, and its other
 	// copy is still just a transcript on disk.

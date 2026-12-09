@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 arch=$(docker info --format '{{.Architecture}}' | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 mkdir -p dist test/integration/keys test/integration/api-log
-CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-X github.com/mithro/go-claude-teleport/internal/version.Version=it-$(git rev-parse --short HEAD)" -o dist/claude-teleport ./cmd/claude-teleport
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-X github.com/mithro/go-claude-teleport/internal/version.Version=it-$(git rev-parse --short HEAD) -X github.com/mithro/go-claude-teleport/internal/remote.profileToolOff=1" -o dist/claude-teleport ./cmd/claude-teleport
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o dist/fakeclaude ./test/fakeclaude
 rm -f test/integration/keys/id_ed25519 test/integration/keys/id_ed25519.pub
 ssh-keygen -q -t ed25519 -N '' -C claude-teleport-it -f test/integration/keys/id_ed25519

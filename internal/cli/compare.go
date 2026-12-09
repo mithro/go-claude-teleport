@@ -134,17 +134,19 @@ different path on the destination, this can report spurious project-scoped
 MCP-server drift purely from the path mismatch — pass --dest-cwd to compare
 against the project's actual path on the destination.
 
-A remote <host> may hold several Claude config dirs (claude-profile's
-~/.claude-NAME profiles). The one compared against is the one a teleport
-would put the session in: --dest-profile NAME or --dest-config-dir DIR if
-given, else (with --session) where that session already is on <host>, else
-the profile named like the local one, else the host's default. Both
-directories and the reason are named on stderr ("comparing ... here with
-... on <host> (why)"); stdout is the table or the JSON report. A choice a
-teleport would refuse is refused here as well (exit 3): against a host
-whose claude is claude-profile's launcher, where ~/.claude is reserved,
-that means --dest-profile NAME is needed unless a same-named profile or
-the session itself is already there.`,
+A remote <host> may hold several Claude config dirs (the profiles its
+claude-profile lists; without it, ~/.claude and ~/.claude-NAME). The one
+compared against is the one a teleport would put the session in:
+--dest-profile NAME or --dest-config-dir DIR if given, else (with
+--session) where that session already is on <host>, else the profile
+named like the local one (by this machine's claude-profile), else the
+host's default. Both directories and the reason are named on stderr
+("comparing ... here with ... on <host> (why)"); stdout is the table or
+the JSON report. A choice a teleport would refuse is refused here as well
+(exit 3): a host's default that its claude-profile hides is not fallen
+back to, and against a host whose claude is claude-profile's launcher,
+where ~/.claude is reserved, --dest-profile NAME is needed unless a
+same-named profile or the session itself is already there.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
@@ -299,8 +301,10 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 	ri := rc.Info()
 	choice := orchestrate.DestChoice{
 		Host: ri.Hostname, Home: ri.Home, Profiles: ri.Profiles, Launcher: ri.ClaudeIsProfileLauncher,
-		Default:       rc.Paths().ConfigDir,
-		SourceProfile: session.ProfileName(p.Home, p.ConfigDir),
+		Default: rc.Paths().ConfigDir,
+		// This host's own name for the directory: what its claude-profile
+		// calls it, which the path alone does not show.
+		SourceProfile: p.Profile().Name,
 		DestProfile:   destProfile, DestConfigDir: destConfigDir,
 	}
 	if choice.Host == "" {
@@ -320,17 +324,17 @@ func (a *app) compareConfigRemote(cmd *cobra.Command, host string, via, opts []s
 		}
 		return Exit(ExitFailed, "%v", err)
 	}
-	if filepath.Clean(remoteDir) != filepath.Clean(rc.Paths().ConfigDir) {
-		if err := rc.UseConfigDir(ctx, filepath.Clean(remoteDir)); err != nil {
-			return Exit(ExitRefused, "%s: %v", host, err)
-		}
+	// Told even when the helper is there already: being told is what
+	// makes a ~/.claude its claude-profile hides the helper's own.
+	if err := rc.UseConfigDir(ctx, filepath.Clean(remoteDir)); err != nil {
+		return Exit(ExitRefused, "%s: %v", host, err)
 	}
 	// Which two directories were compared, and why that one over there.
 	// On stderr in both modes: stdout is the table or the JSON report, as
 	// it was before there was a choice to explain, and whatever reads it
 	// keeps working.
 	fmt.Fprintf(a.stderr, "comparing %s here with %s on %s (%s)\n",
-		orchestrate.DescribeDir(p.Home, p.ConfigDir), orchestrate.DescribeDir(ri.Home, rc.Paths().ConfigDir), host, why)
+		orchestrate.DescribeDir(p.AllProfiles(), p.Home, p.ConfigDir), orchestrate.DescribeDir(ri.Profiles, ri.Home, rc.Paths().ConfigDir), host, why)
 	dst, err := rc.InventoryHost(ctx, dstCwd, rc.Info().ClaudeVersion)
 	if err != nil {
 		return Exit(ExitFailed, "%s inventory: %v", host, err)

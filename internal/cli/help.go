@@ -38,13 +38,27 @@ Session selector (<session>), in order of resolution:
   4. <tmux-session> <window> (window by index or name): the pane's running
      Claude or its placeholder identifies the session
 With --from, selection runs on the remote (the source) with the same rules.
-Every Claude config dir on the source is searched: ~/.claude and each
-~/.claude-NAME profile. --config-dir DIR restricts the search to one.
+The session is looked for in every profile on the source. A ~/.claude that
+claude-profile hides is not searched, except by a command run from inside
+the session itself (it looks in its own config dir). To reach a config dir
+that is not searched, or to pick one copy of a session that is in several,
+name the source's config dir:
+  with --to    --config-dir DIR: only DIR is searched
+  with --from  --source-config-dir DIR: DIR is searched as well, and a
+               copy there is the one taken; --config-dir then names this
+               machine's config dir, where the session goes (so it is
+               refused beside --dest-profile or another --dest-config-dir)
 
 Profiles (claude-profile, or any CLAUDE_CONFIG_DIR): the destination config
 dir is --dest-profile/--dest-config-dir if given, else where the session
 already is on the destination, else the profile with the same name as the
 source's, else ~/.claude. The plan prints the choice and why.
+A machine that has claude-profile is asked for its profiles
+(claude-profile list --json), so a profile outside ~/.claude-NAME counts
+and one it hides is not searched or offered; without it, or when it cannot
+be asked (a warning says so, and doctor), profiles are ~/.claude and
+~/.claude-NAME. Where claude on the destination is claude-profile, only a
+profile it lists and does not reserve for Claude Desktop can be chosen.
 compare-config compares against the same choice and names it.
 
 Options:
@@ -53,8 +67,15 @@ Options:
   --dest-path DIR         put the session's cwd at DIR instead of the same path (implies a --map)
   --map SRC=DST           extra path prefix rewrite, repeatable
   --dest-profile NAME     put the session in the destination's profile NAME
-                          (~/.claude-NAME; "default" is ~/.claude)
+                          (as claude-profile list names it there;
+                          "default" is ~/.claude)
   --dest-config-dir DIR   the same, naming the destination config dir itself
+                          (also reaches a profile claude-profile hides,
+                          unless claude there is claude-profile)
+  --source-config-dir DIR with --from: the config dir on the source host
+                          the session is in (for one it does not search
+                          by itself: a ~/.claude claude-profile hides;
+                          or to pick one of several copies)
   --state auto|running|suspended|idle
                           destination end state; auto preserves the source state
   --allow-config-drift    turn blocking configuration drift into warnings
