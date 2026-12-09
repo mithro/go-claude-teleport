@@ -10,12 +10,23 @@ import (
 )
 
 func TestOwnPathIsOnlyWhatThisBinaryMade(t *testing.T) {
-	mine := t.TempDir()
+	mine := TempDir(t)
 	uid := os.Getuid()
-	for _, p := range []string{mine, filepath.Join(mine, "tmux-1000", "default"), filepath.Join(mine, "not", "made", "yet")} {
+	// A link from elsewhere into a registered directory leads to it.
+	elsewhere := t.TempDir()
+	in := filepath.Join(elsewhere, "in")
+	if err := os.Symlink(mine, in); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{mine, filepath.Join(mine, "tmux-1000", "default"), filepath.Join(mine, "not", "made", "yet"), in, filepath.Join(in, "tmux-1000", "default")} {
 		if !ownPath(p) {
-			t.Errorf("ownPath(%q) = false for a path in this test's temp directory", p)
+			t.Errorf("ownPath(%q) = false for a path in this test's registered temp directory", p)
 		}
+	}
+	// A link inside a registered directory that leads out of it does not.
+	out := filepath.Join(mine, "out")
+	if err := os.Symlink("/tmp", out); err != nil {
+		t.Fatal(err)
 	}
 	foreign := []string{
 		fmt.Sprintf("/tmp/tmux-%d/default", uid),
@@ -23,6 +34,13 @@ func TestOwnPathIsOnlyWhatThisBinaryMade(t *testing.T) {
 		os.TempDir(),
 		filepath.Join(os.TempDir(), fmt.Sprintf("tmux-%d", uid), "default"), // TMUX_TMPDIR=$TMPDIR
 		filepath.Join(os.TempDir(), "TMUX-is-not-a-test-name"),
+		// Named like a t.TempDir(), but not registered: this binary's own
+		// or another's, whose servers are not this test's.
+		elsewhere,
+		filepath.Join(os.TempDir(), "Testing"),
+		filepath.Join(os.TempDir(), "TestOther123", "001", fmt.Sprintf("tmux-%d", uid), "default"),
+		out,
+		filepath.Join(out, fmt.Sprintf("tmux-%d", uid), "default"),
 	}
 	// A developer's real servers under TMUX_TMPDIR=$XDG_RUNTIME_DIR.
 	for _, base := range bases() {
@@ -34,14 +52,23 @@ func TestOwnPathIsOnlyWhatThisBinaryMade(t *testing.T) {
 		}
 	}
 
-	var dir string
+	var dir, sub string
 	t.Run("x", func(t *testing.T) {
 		dir = Dir(t, 4)
 		if !ownPath(filepath.Join(dir, "sock")) {
 			t.Errorf("ownPath is false inside Dir's %s", dir)
 		}
+		sub = TempDir(t)
+		if !ownPath(sub) {
+			t.Errorf("ownPath is false for TempDir's %s", sub)
+		}
 	})
-	_ = dir
+	// Registration ends with the test that made the directory.
+	for _, p := range []string{dir, sub} {
+		if ownPath(p) {
+			t.Errorf("ownPath(%q) = true after its test ended", p)
+		}
+	}
 }
 
 func TestHideTmux(t *testing.T) {
@@ -86,7 +113,7 @@ func TestHideTmux(t *testing.T) {
 }
 
 func TestTmuxHiddenRefusals(t *testing.T) {
-	mine := t.TempDir()
+	mine := TempDir(t)
 	uid := os.Getuid()
 	for _, c := range []struct {
 		env  []string
@@ -96,7 +123,8 @@ func TestTmuxHiddenRefusals(t *testing.T) {
 		{[]string{"TMUX_TMPDIR=" + mine, "TMUX=", "TMUX_PANE="}, ""},
 		{[]string{"TMUX_TMPDIR=" + mine, "TMUX=" + mine + "/tmux-1/s,1,0"}, ""},
 		{[]string{"HOME=/h"}, "TMUX_TMPDIR is not set"},
-		{[]string{"TMUX_TMPDIR=/tmp"}, "not a directory a test made"},
+		{[]string{"TMUX_TMPDIR=/tmp"}, "not a directory registered"},
+		{[]string{"TMUX_TMPDIR=" + t.TempDir()}, "not a directory registered"},
 		{[]string{"TMUX_TMPDIR=" + mine, fmt.Sprintf("TMUX=/tmp/tmux-%d/default,1,0", uid)}, "no test started"},
 	} {
 		err := TmuxHidden(c.env)

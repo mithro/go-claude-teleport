@@ -177,42 +177,26 @@ func TmuxHidden(env []string) error {
 		return fmt.Errorf("$TMUX_TMPDIR is not set, so tmux discovery looks in /tmp/tmux-%d, where the developer's own servers are", os.Getuid())
 	}
 	if !ownPath(tmpdir) {
-		return fmt.Errorf("$TMUX_TMPDIR is %q, which is not a directory a test made", tmpdir)
+		return fmt.Errorf("$TMUX_TMPDIR is %q, which is not a directory registered as a test's own (testsock.TempDir, Own or Dir)", tmpdir)
 	}
 	return nil
 }
 
 // ownPath reports whether p is, or is inside, a directory this test binary
-// made: one of this package's (Dir, TmuxServer, HideTmux), or a test's
-// t.TempDir(). Being somewhere under $XDG_RUNTIME_DIR or the temp directory
-// is not enough: a developer may keep their real servers there, as
-// TMUX_TMPDIR=$XDG_RUNTIME_DIR does.
+// made and registered: one of this package's (Dir, TmuxServer, HideTmux),
+// or one a test registered with TempDir or Own. Symlinks are resolved
+// first, on both sides, so a link inside such a directory that leads out of
+// it does not count. Being somewhere under $XDG_RUNTIME_DIR or the temp
+// directory is not enough: a developer may keep their real servers there,
+// as TMUX_TMPDIR=$XDG_RUNTIME_DIR does, and another test binary's
+// t.TempDir() is there too.
 func ownPath(p string) bool {
-	p = filepath.Clean(p)
+	p = resolve(p)
 	ownedMu.Lock()
-	for dir := range owned {
+	defer ownedMu.Unlock()
+	for _, dir := range owned {
 		if p == dir || strings.HasPrefix(p, dir+"/") {
-			ownedMu.Unlock()
 			return true
-		}
-	}
-	ownedMu.Unlock()
-	// t.TempDir() is <temp root>/<test name><digits>/<nnn>, and a test's
-	// name starts with one of these.
-	roots := []string{os.TempDir()}
-	if d := os.Getenv("GOTMPDIR"); d != "" {
-		roots = append(roots, d)
-	}
-	for _, root := range roots {
-		rest, ok := strings.CutPrefix(p, strings.TrimRight(filepath.Clean(root), "/")+"/")
-		if !ok {
-			continue
-		}
-		first, _, _ := strings.Cut(rest, "/")
-		for _, kind := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
-			if strings.HasPrefix(first, kind) {
-				return true
-			}
 		}
 	}
 	return false
