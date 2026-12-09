@@ -29,6 +29,16 @@ func TestOwnPathIsOnlyWhatThisBinaryMade(t *testing.T) {
 	if err := os.Symlink("/tmp", out); err != nil {
 		t.Fatal(err)
 	}
+	// Nor does going up from one: the kernel follows up, which leads to
+	// elsewhere/sub, and .. from there is elsewhere, not mine. (Joined by
+	// hand: filepath.Join would clean the .. away.)
+	if err := os.Mkdir(filepath.Join(elsewhere, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, "sub"), filepath.Join(mine, "up")); err != nil {
+		t.Fatal(err)
+	}
+	upAndOut := mine + "/up/.."
 	foreign := []string{
 		fmt.Sprintf("/tmp/tmux-%d/default", uid),
 		"/tmp",
@@ -42,6 +52,9 @@ func TestOwnPathIsOnlyWhatThisBinaryMade(t *testing.T) {
 		filepath.Join(os.TempDir(), "TestOther123", "001", fmt.Sprintf("tmux-%d", uid), "default"),
 		out,
 		filepath.Join(out, fmt.Sprintf("tmux-%d", uid), "default"),
+		upAndOut,
+		upAndOut + fmt.Sprintf("/tmux-%d/default", uid),
+		mine + "/x/..", // harmless here, but any .. is refused
 	}
 	// A developer's real servers under TMUX_TMPDIR=$XDG_RUNTIME_DIR.
 	for _, base := range bases() {

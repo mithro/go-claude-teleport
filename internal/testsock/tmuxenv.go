@@ -239,7 +239,17 @@ func TmuxHidden(env []string) error {
 // directory is not enough: a developer may keep their real servers there,
 // as TMUX_TMPDIR=$XDG_RUNTIME_DIR does, and another test binary's
 // t.TempDir() is there too.
+//
+// A path with a ".." in it is refused outright. resolve cleans the path
+// before it resolves links, so <dir>/link/.. would count as <dir> on paper
+// while the kernel follows link first and then goes up from wherever it
+// leads.
 func ownPath(p string) bool {
+	for _, c := range strings.Split(p, "/") {
+		if c == ".." {
+			return false
+		}
+	}
 	p = resolve(p)
 	ownedMu.Lock()
 	defer ownedMu.Unlock()
