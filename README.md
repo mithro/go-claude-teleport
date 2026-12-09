@@ -591,6 +591,26 @@ of the *same* session's transcript when the incoming one extends it (a
 fast-forward — how teleporting back works). Anything else that already
 exists with different content stops the job at preflight.
 
+When a transfer or pack stream fails, the step's error (in the log and in
+`status`) leads with the side that failed first, the source or the
+destination, and then gives what the other side said, as `(also: …)`. A
+failure on a remote host is reported as its helper's exit status and what
+the helper wrote to stderr: the last whole lines of it, at most 2 KiB,
+after a note saying how many earlier bytes are not shown. When the helper
+itself reports the failure (a file it cannot read, a full disk), that report
+is the last thing it writes, so it is there. When the helper is killed or
+the link is lost, it says nothing and the error has only its exit status or
+the link's own error.
+
+The helper no longer writes a line for every file it sends or receives
+(`claude-teleport remote stream … --verbose`, run by hand, still does). Older
+versions did, and read that output only once the stream had ended, which
+hung any transfer of more than about 15,000 files to or from a remote host.
+Upgrading either end avoids that hang. The host that runs the teleport now
+reads the helper's output as it arrives, so a new version there works with
+any helper. A new helper writes too little for an old version on the other
+end to stall on. Only old versions at both ends still hang.
+
 ### `--dry-run` and `inspect`
 
 `--dry-run` runs preflight only (step 1): resolve, compare, plan, print —

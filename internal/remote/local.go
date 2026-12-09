@@ -41,6 +41,16 @@ type LocalOptions struct {
 	Probe session.PaneProbe
 	Tmux  tmuxx.Dialer // nil = tmux unavailable
 	Logf  func(string, ...any)
+
+	// StreamFileLines makes a stream served for another host (ServeStream:
+	// the `remote stream` helper) log a line for every file it sends or
+	// receives. It is off unless someone running the helper by hand asks
+	// (--verbose): nothing on the driving side shows those lines, they only
+	// ever reach it inside a failed stream's error, and there they push out
+	// the reason for the failure. A stream this process runs for itself
+	// (OpenStream) always logs them: that is the transfer's progress in the
+	// job log.
+	StreamFileLines bool
 }
 
 // Local is the in-process implementation used on whichever side is local

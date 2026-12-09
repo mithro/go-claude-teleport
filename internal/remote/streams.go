@@ -75,10 +75,13 @@ func (s *pipeStream) Write(p []byte) (int, error) { return s.inW.Write(p) }
 // is what the driver's io.Copy does the moment the destination errors —
 // leaves fn blocked writing into outW, and a bare `<-s.done` would then
 // never return. CloseWithError makes fn's next write fail so it unwinds
-// and reports; the error fn returns is still what Close returns.
+// and reports; the error fn returns is still what Close returns. The write
+// fails with ErrStreamAbandoned, the same error an ssh stream's Close
+// reports for a stream given up part-way, so a caller can tell either kind
+// of "stopped because you stopped reading" from a failure of fn's own.
 func (s *pipeStream) Close() error {
 	s.inW.Close()
-	s.outR.CloseWithError(io.ErrClosedPipe)
+	s.outR.CloseWithError(ErrStreamAbandoned)
 	return <-s.done
 }
 
@@ -92,8 +95,13 @@ func splitStreamID(id string) (dir string, err error) {
 }
 
 // runStream is the single implementation behind ServeStream and
-// Local.OpenStream.
-func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID string, r io.Reader, w io.Writer) error {
+// Local.OpenStream. fileLines says whether a tar stream logs a line for
+// every file (LocalOptions.StreamFileLines has why the two callers differ).
+func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID string, fileLines bool, r io.Reader, w io.Writer) error {
+	fileLogf := func(string, ...any) {}
+	if fileLines {
+		fileLogf = l.opts.Logf
+	}
 	// ServeStream reaches this from `remote stream <kind> <job> <id>`,
 	// whose job id comes off the peer's command line rather than through
 	// the op dispatch, so this is that path's own boundary check.
@@ -117,12 +125,22 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		// reloaded manifest's TmpDir is empty (json:"-"), which sendFile
 		// would otherwise fall back to os.TempDir() for.
 		m.TmpDir = jobDir
+		// A send that was killed (SIGKILL, a lost link taking the helper
+		// with it) never got to remove the file it was sending from. Any
+		// such file here is taken to be stale and removed. That relies on
+		// a job having one send at a time, which is how the pump runs
+		// them (one stream per attempt of the transfer step). Were a
+		// second send of the same job running alongside this one, its
+		// file would be unlinked but the send not broken: it keeps
+		// sending through the handle it has open, and its own deferred
+		// remove becomes a no-op.
+		removeStaleRewriteFiles(jobDir)
 		v, err := l.planView(jobID)
 		if err != nil {
 			return err
 		}
 		need := dropIDs(transfer.Need(m, v.Statuses), v.DestOwnedIDs)
-		return transfer.Send(ctx, m, need, w, func(e transfer.Entry, n int64) { l.opts.Logf("send %s (%d bytes)", e.Src, n) })
+		return transfer.Send(ctx, m, need, w, func(e transfer.Entry, n int64) { fileLogf("send %s (%d bytes)", e.Src, n) })
 	case kind == StreamTar && dir == "recv":
 		m, err := transfer.Load(filepath.Join(jobDir, "manifest.json"))
 		if err != nil {
@@ -131,7 +149,7 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		if err := os.MkdirAll(staging, 0o700); err != nil {
 			return err
 		}
-		return transfer.Receive(ctx, m, r, staging, func(e transfer.Entry, n int64) { l.opts.Logf("recv %s (%d bytes)", e.Dst, n) })
+		return transfer.Receive(ctx, m, r, staging, func(e transfer.Entry, n int64) { fileLogf("recv %s (%d bytes)", e.Dst, n) })
 	case kind == StreamPack && dir == "send":
 		v, err := l.planView(jobID)
 		if err != nil {
@@ -165,6 +183,23 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		return copyFileTo(filepath.Join(jobDir, "log.txt"), w)
 	}
 	return &Error{Code: "usage", Message: fmt.Sprintf("unsupported stream %s %s", kind, streamID)}
+}
+
+// removeStaleRewriteFiles removes the rewrite-*.tmp files (transfer's
+// sendFile makes them) left in dir. It reads the directory itself, not a
+// glob of its path: a data directory whose path has [, * or ? in it would
+// be read as a pattern and match nothing.
+func removeStaleRewriteFiles(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.Type().IsRegular() && strings.HasPrefix(name, "rewrite-") && strings.HasSuffix(name, ".tmp") {
+			os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 // dropIDs removes drop from ids (small lists; order preserved).
@@ -205,7 +240,7 @@ func (l *Local) OpenStream(ctx context.Context, kind StreamKind, jobID, streamID
 	if _, err := splitStreamID(streamID); err != nil {
 		return nil, err
 	}
-	return PipeStream(func(r io.Reader, w io.Writer) error { return l.runStream(ctx, kind, jobID, streamID, r, w) }), nil
+	return PipeStream(func(r io.Reader, w io.Writer) error { return l.runStream(ctx, kind, jobID, streamID, true, r, w) }), nil
 }
 
 // ServeStream handles `remote stream <kind> <job> <id>`. streamID carries
@@ -217,5 +252,5 @@ func ServeStream(ctx context.Context, kind StreamKind, jobID, streamID string, s
 	if !ok {
 		return &Error{Code: "internal", Message: "ServeStream needs a *Local endpoint"}
 	}
-	return l.runStream(ctx, kind, jobID, streamID, stdin, stdout)
+	return l.runStream(ctx, kind, jobID, streamID, l.opts.StreamFileLines, stdin, stdout)
 }

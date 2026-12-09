@@ -3,6 +3,7 @@ package orchestrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -334,19 +335,121 @@ func (r *runner) pump(ctx context.Context, kind remote.StreamKind, n string) err
 		rd.Close()
 		return fmt.Errorf("open %s stream on destination: %w", kind, err)
 	}
-	// Both streams are always Closed, and the first error among the copy
-	// and the two Closes wins: pack/tar stream integrity comes from the
-	// stream's exit status surfaced by Close (task 20 point D), so a
+	// Both streams are always Closed: pack/tar stream integrity comes from
+	// the stream's exit status surfaced by Close (task 20 point D), so a
 	// Close error must never be swallowed just because io.Copy succeeded.
-	_, copyErr := io.Copy(wr, rd)
+	//
+	// The copy goes through sideReader and sideWriter so that pumpError
+	// knows which side stopped it: io.Copy returns one error for both.
+	sr, sw := &sideReader{r: rd}, &sideWriter{w: wr}
+	io.Copy(sw, sr)
 	srcErr := rd.Close()
 	dstErr := wr.Close()
-	for _, e := range []error{copyErr, srcErr, dstErr} {
-		if e != nil {
-			return fmt.Errorf("%s stream: %w", kind, e)
-		}
+	if err := pumpError(sr.err, sw.err, srcErr, dstErr); err != nil {
+		return fmt.Errorf("%s stream: %w", kind, err)
 	}
 	return nil
+}
+
+// sideReader and sideWriter keep the error that ended a copy on their side
+// of it. Being plain structs they also hide any ReadFrom or WriteTo of the
+// stream underneath, so io.Copy has to come through Read and Write.
+type sideReader struct {
+	r   io.Reader
+	err error // the first read error other than io.EOF
+}
+
+func (s *sideReader) Read(b []byte) (int, error) {
+	n, err := s.r.Read(b)
+	if err != nil && err != io.EOF && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+type sideWriter struct {
+	w   io.Writer
+	err error // the first write error
+}
+
+func (s *sideWriter) Write(b []byte) (int, error) {
+	n, err := s.w.Write(b)
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+// pumpError makes one error of a pump's four: the error that stopped the
+// copy on the reading side, the one that stopped it on the writing side,
+// and the two Close errors. The side that failed first leads and the rest
+// follow as "(also: ...)", so that nothing that says anything is lost.
+//
+//   - The write failed: the destination went first. Its Close error leads
+//     (for a remote destination that is its exit status and what it wrote
+//     to stderr; the write itself only sees a bare EOF), then the write
+//     error, then the source's.
+//   - The read failed: the source went first, whether its own send failed
+//     (a local source reports that through Read) or the link to it was
+//     lost. Its Close error leads, then the read error, then the
+//     destination's, which is only a complaint that the stream was short.
+//   - Neither failed: the copy ran to the end of the source. A remote source
+//     that fails part-way just ends its output, so the source's Close error
+//     still leads and the destination's follows.
+//
+// Left out when anything else is there to report: an error that is exactly
+// io.EOF, the source's "you stopped reading" (remote.ErrStreamAbandoned),
+// which is this pump's own doing once the write has failed, and the error
+// that stopped one side's half of the copy when that side's Close error is
+// the same failure again (sameFailure). A local stream reports one failure
+// both ways. Errors from different sides are never taken for one another,
+// however alike they read: both ends can fail with "unexpected EOF".
+func pumpError(readErr, writeErr, srcErr, dstErr error) error {
+	// Each side's Close error, then the error its half of the copy saw.
+	src, dst := [2]error{srcErr, readErr}, [2]error{dstErr, writeErr}
+	sides := [][2]error{src, dst}
+	if writeErr != nil {
+		sides = [][2]error{dst, src}
+	}
+	var all, kept []error
+	for _, side := range sides {
+		for i, e := range side {
+			if e == nil {
+				continue
+			}
+			all = append(all, e)
+			if e == io.EOF || errors.Is(e, remote.ErrStreamAbandoned) {
+				continue
+			}
+			if i == 1 && side[0] != nil && sameFailure(side[0], e) {
+				continue
+			}
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) == 0 {
+		// Nothing says why: report what there is, whole.
+		kept = all
+	}
+	switch len(kept) {
+	case 0:
+		return nil
+	case 1:
+		return kept[0]
+	}
+	rest := make([]string, 0, len(kept)-1)
+	for _, e := range kept[1:] {
+		rest = append(rest, e.Error())
+	}
+	return fmt.Errorf("%w (also: %s)", kept[0], strings.Join(rest, "; "))
+}
+
+// sameFailure reports whether a stream's Close error is the error its Read
+// or Write gave, over again: the same error, a wrapping of it, or its text
+// with a prefix in front ("stream tar/send:1: " + the rest).
+func sameFailure(closeErr, copyErr error) bool {
+	c, e := closeErr.Error(), copyErr.Error()
+	return errors.Is(closeErr, copyErr) || c == e || strings.HasSuffix(c, ": "+e)
 }
 
 func (r *runner) runTransfer(ctx context.Context) error {

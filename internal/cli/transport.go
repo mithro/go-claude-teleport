@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kevinburke/ssh_config"
@@ -316,6 +318,21 @@ func AddTransportCommands(root *cobra.Command) {
 			warnProfilesTo(p, e.stderr)
 			opts, closeProbe := serverLocalOptions(cmd.Context(), e.env, stderrLogf(e.stderr))
 			defer closeProbe()
+			// The line per file is for someone running this by hand with
+			// --verbose. The driving side never asks for it: it shows none
+			// of this command's stderr unless the stream fails, and then
+			// the lines would crowd out the reason.
+			if opts.StreamFileLines, err = cmd.Flags().GetBool("verbose"); err != nil {
+				return fail(ExitUsage, "remote stream: %v", err)
+			}
+			// The driving side stops a send it has no more use for by
+			// closing the ssh session, which closes this process's stdout.
+			// By default the next write there kills a Go program with
+			// SIGPIPE, and nothing deferred runs: the temporary file a
+			// rewritten transcript is sent from would stay in the job
+			// directory. With the signal ignored the write fails with EPIPE
+			// instead, the send returns that error and cleans up.
+			signal.Ignore(syscall.SIGPIPE)
 			local := remote.NewLocal(p, selfExe(), opts)
 			if err := remote.ServeStream(cmd.Context(), remote.StreamKind(args[0]), args[1], args[2], e.stdin, e.stdout, local); err != nil {
 				return fail(ExitFailed, "%v", err)
