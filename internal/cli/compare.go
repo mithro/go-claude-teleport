@@ -134,17 +134,19 @@ different path on the destination, this can report spurious project-scoped
 MCP-server drift purely from the path mismatch — pass --dest-cwd to compare
 against the project's actual path on the destination.
 
-A remote <host> may hold several Claude config dirs (claude-profile's
-~/.claude-NAME profiles). The one compared against is the one a teleport
-would put the session in: --dest-profile NAME or --dest-config-dir DIR if
-given, else (with --session) where that session already is on <host>, else
-the profile named like the local one, else the host's default. Both
-directories and the reason are named on stderr ("comparing ... here with
-... on <host> (why)"); stdout is the table or the JSON report. A choice a
-teleport would refuse is refused here as well (exit 3): against a host
-whose claude is claude-profile's launcher, where ~/.claude is reserved,
-that means --dest-profile NAME is needed unless a same-named profile or
-the session itself is already there.`,
+A remote <host> may hold several Claude config dirs (the profiles its
+claude-profile lists; without it, ~/.claude and ~/.claude-NAME). The one
+compared against is the one a teleport would put the session in:
+--dest-profile NAME or --dest-config-dir DIR if given, else (with
+--session) where that session already is on <host>, else the profile
+named like the local one (by this machine's claude-profile), else the
+host's default. Both directories and the reason are named on stderr
+("comparing ... here with ... on <host> (why)"); stdout is the table or
+the JSON report. A choice a teleport would refuse is refused here as well
+(exit 3): a host's default that its claude-profile hides is not fallen
+back to, and against a host whose claude is claude-profile's launcher,
+where ~/.claude is reserved, --dest-profile NAME is needed unless a
+same-named profile or the session itself is already there.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
