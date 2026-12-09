@@ -351,6 +351,28 @@ func TestRenderCountsForceReplacedFiles(t *testing.T) {
 	}
 }
 
+// A file the destination counts as part of a git directory is never
+// replaced, --force or not (preflight refuses on it, so a plan normally
+// never renders one). Should one reach the summary it is said as such:
+// not sent, not counted as REPLACED, and not dropped from every count.
+func TestRenderSaysAFileInAGitDirectoryIsKept(t *testing.T) {
+	p := basePlan()
+	p.Options.Force = true
+	p.Statuses = map[int]transfer.Status{
+		1: transfer.Absent,
+		2: transfer.PresentDifferentInGitDir,
+		3: transfer.PresentDifferent,
+	}
+	var buf bytes.Buffer
+	p.Render(&buf)
+	out := buf.String()
+	for _, want := range []string{"2 to send", "1 destination file(s) diverged and are REPLACED (--force)", "1 destination file(s) differ inside a git directory and are KEPT"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 // TestRenderFreezeCaveat: a running source inside tmux gets the
 // SIGCONT-by-tmux warning (a Claude that is the pane's own command may not
 // stay frozen); an idle source, or one with no pane, does not.

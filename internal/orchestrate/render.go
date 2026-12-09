@@ -119,7 +119,7 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 			}
 		}
 	}
-	var toSend, same, ff, staged, replaced, memKept, memMerged int
+	var toSend, same, ff, staged, replaced, inGitDir, memKept, memMerged int
 	for id, st := range p.Statuses {
 		if memory[id] {
 			switch st {
@@ -149,6 +149,10 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 		case transfer.PresentDifferent:
 			toSend++
 			replaced++
+		case transfer.PresentDifferentInGitDir:
+			// Never replaced, --force or not: not sent, and said so, rather
+			// than counted as a replacement or dropped from every count.
+			inGitDir++
 		case transfer.PresentSame:
 			same++
 		case transfer.StagedSame, transfer.StagedUpdate:
@@ -158,6 +162,9 @@ func (p *Plan) renderFileSummary(w io.Writer) {
 	fmt.Fprintf(w, "Files      %d to send, %d already present, %d fast-forward, %d already staged\n", toSend, same, ff, staged)
 	if replaced > 0 {
 		fmt.Fprintf(w, "  %d destination file(s) diverged and are REPLACED (--force)\n", replaced)
+	}
+	if inGitDir > 0 {
+		fmt.Fprintf(w, "  %d destination file(s) differ inside a git directory and are KEPT; nothing in a git directory is replaced, --force or not\n", inGitDir)
 	}
 	if memKept > 0 {
 		fmt.Fprintf(w, "  %d memory file(s) differ here and are KEPT; the source's copy is not installed\n", memKept)
