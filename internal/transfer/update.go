@@ -44,7 +44,14 @@ import (
 // after a followed move the record names their old paths anyway. Not a
 // Deferred entry: git-attach places those. And nothing in a git directory.
 func updatable(e Entry, g *GitPaths) bool {
-	if !e.IsRegular() || e.FFAllowed || e.Deferred || g.InGitDir(e.Dst) {
+	return repoFile(e) && !g.InGitDir(e.Dst)
+}
+
+// repoFile reports whether e is a regular file of the repository that is
+// neither a session file nor a Deferred entry: what updatable asks before
+// it looks for a git directory.
+func repoFile(e Entry) bool {
+	if !e.IsRegular() || e.FFAllowed || e.Deferred {
 		return false
 	}
 	return e.Category == session.CatRepo || e.Category == session.CatWorktree

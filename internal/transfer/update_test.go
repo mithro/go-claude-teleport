@@ -136,8 +136,8 @@ func TestDiffOffersAnUpdateOnlyForAFileStillAsThisJobPlacedIt(t *testing.T) {
 		// Unchanged on the destination and different on the source — the
 		// very case an ordinary file is updated in. The index is not: a
 		// status query rewrites it on either host.
-		if st := h.diff(t, h.manifest("v1 of a", "index as the source has it now")); st[1] != PresentDifferent {
-			t.Errorf("index status = %s, want %s", st[1], PresentDifferent)
+		if st := h.diff(t, h.manifest("v1 of a", "index as the source has it now")); st[1] != PresentDifferentInGitDir {
+			t.Errorf("index status = %s, want %s", st[1], PresentDifferentInGitDir)
 		}
 	})
 	t.Run("a stale staged copy of the same size is sent again", func(t *testing.T) {

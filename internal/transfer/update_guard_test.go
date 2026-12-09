@@ -57,8 +57,8 @@ func TestNothingInAGitDirectoryIsUpdatable(t *testing.T) {
 	}
 	m.Entries[2].SHA256 = sha("c2\n")
 	writeFile(t, StagedPath(h.staging, 2), "c2\n")
-	if st := h.diff(t, m); st[2] != PresentDifferent {
-		t.Errorf("ref status = %s, want %s", st[2], PresentDifferent)
+	if st := h.diff(t, m); st[2] != PresentDifferentInGitDir {
+		t.Errorf("ref status = %s, want %s", st[2], PresentDifferentInGitDir)
 	}
 	if _, err := Install(context.Background(), m, map[int]Status{0: PresentSame, 1: PresentSame, 2: StagedUpdate}, h.staging, h.p, InstallExtras{}); err == nil {
 		t.Error("Install replaced a ref")

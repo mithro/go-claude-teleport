@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,10 +40,13 @@ type GitPaths struct {
 	heads map[string]bool // directories the manifest places a HEAD in
 	bare  map[string]bool // those of them that also have objects and refs
 
-	// onDisk also counts a directory that holds, on this host, a HEAD and
-	// the directories objects and refs (see gitDirOnDisk); disk keeps the
-	// directories found to be one.
+	// onDisk also counts a directory that is, on this host, a git
+	// directory (see gitDirOnDisk). disk keeps the answers: every "yes",
+	// and with keepNo every "no" too. Diff sets keepNo, since it only
+	// reads; Install does not, since it places a repository's files one by
+	// one and a directory that is not a git directory yet may become one.
 	onDisk bool
+	keepNo bool
 	disk   map[string]bool
 }
 
@@ -64,14 +68,17 @@ func NewGitPaths(m *Manifest) *GitPaths {
 //
 //   - the entries of the full manifest it saved at manifest-diff
 //     (jobs/<id>/manifest.json), when that is this job's; and
-//   - every directory that is a git directory on its own disk: it holds a
-//     HEAD and the directories objects and refs.
+//   - every directory below the entry's declared root that is a git
+//     directory on its own disk (gitDirOnDisk).
 //
 // Each only ever adds paths, so neither can make a reduced manifest, a
 // missing or stale saved one, or a HEAD deleted on the destination turn
 // anything that is part of a git directory into a working-tree file.
 func DestGitPaths(m *Manifest, dataDir string) *GitPaths {
 	entries := m.Entries
+	// A saved manifest that is missing, unreadable or another job's is
+	// passed over without a word: manifest-diff rewrites it just before
+	// every Install, and the disk is still looked at.
 	if job.ValidateID(m.JobID) == nil {
 		if full, err := Load(filepath.Join(job.Dir(dataDir, m.JobID), "manifest.json")); err == nil && full.JobID == m.JobID {
 			entries = append(append([]Entry(nil), m.Entries...), full.Entries...)
@@ -139,12 +146,24 @@ func (g *GitPaths) InGitDir(dst string) bool {
 			return true
 		}
 	}
-	for p := filepath.Clean(dst); ; {
+	c := filepath.Clean(dst)
+	// The disk is asked only about directories below the entry's root, as
+	// for the ".git" component above: the declared root and what holds it
+	// are not part of the transfer. A path under no root is not looked
+	// for on disk (the validator refuses such an entry anyway).
+	root, onDisk := entryRoot(c, g.roots)
+	for p := c; ; {
 		parent := filepath.Dir(p)
 		if parent == p {
 			return false
 		}
-		if g.bare[parent] || g.gitDirOnDisk(parent) {
+		if g.bare[parent] {
+			return true
+		}
+		if onDisk && parent == filepath.Clean(root.Path) {
+			onDisk = false // at the root: nothing at or above it is asked
+		}
+		if onDisk && g.gitDirOnDisk(parent) {
 			return true
 		}
 		p = parent
@@ -152,29 +171,72 @@ func (g *GitPaths) InGitDir(dst string) bool {
 }
 
 // gitDirOnDisk reports, for a GitPaths that looks at the disk, whether dir
-// is a git directory here: it holds HEAD (anything but a directory) and the
-// directories objects and refs. That is what git itself requires of a
-// repository, bare or not.
+// is a git directory here, by the test git itself applies to a candidate
+// directory: the directories objects and refs, and a HEAD that is either a
+// symbolic ref ("ref: refs/…", or a symlink into refs/) or an object id (40
+// or 64 hex digits). A HEAD file with other content does not make one, so
+// an ordinary directory that happens to hold files of those names is not
+// taken for a repository.
 func (g *GitPaths) gitDirOnDisk(dir string) bool {
 	if !g.onDisk {
 		return false
 	}
-	if g.disk[dir] {
-		return true
+	if is, ok := g.disk[dir]; ok {
+		return is
 	}
-	// Only a yes is kept: Install places a repository's files one by one,
-	// so a directory that is not a git directory yet may be one later.
-	st, err := os.Lstat(filepath.Join(dir, "HEAD"))
-	if err != nil || st.IsDir() || !isDirAt(filepath.Join(dir, "objects")) || !isDirAt(filepath.Join(dir, "refs")) {
-		return false
+	is := isDirAt(filepath.Join(dir, "objects")) && isDirAt(filepath.Join(dir, "refs")) && validHEAD(filepath.Join(dir, "HEAD"))
+	if is || g.keepNo {
+		g.disk[dir] = is
 	}
-	g.disk[dir] = true
-	return true
+	return is
 }
 
 func isDirAt(path string) bool {
 	st, err := os.Lstat(path)
 	return err == nil && st.IsDir()
+}
+
+// validHEAD is git's validate_headref: a symlink to refs/…, or a regular
+// file that holds "ref:" followed by refs/…, or an object id.
+func validHEAD(path string) bool {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		return err == nil && strings.HasPrefix(target, "refs/")
+	}
+	if !st.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 256)
+	n, _ := io.ReadFull(f, buf)
+	s := string(buf[:n])
+	if rest, ok := strings.CutPrefix(s, "ref:"); ok {
+		return strings.HasPrefix(strings.TrimLeft(rest, " \t"), "refs/")
+	}
+	for _, size := range []int{64, 40} {
+		if len(s) >= size && isHex(s[:size]) && (len(s) == size || strings.ContainsRune(" \t\r\n", rune(s[size]))) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // IsIndex reports whether dst is a git index file: the file named index

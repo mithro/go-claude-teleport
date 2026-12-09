@@ -131,7 +131,7 @@ func TestARefInABareRepositoryInTheTreeIsNotUpdatable(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Entries[4].SHA256 = sha("c2\n")
-	if st := h.diff(t, m); st[4] != PresentDifferent {
-		t.Errorf("ref status = %s, want %s", st[4], PresentDifferent)
+	if st := h.diff(t, m); st[4] != PresentDifferentInGitDir {
+		t.Errorf("ref status = %s, want %s", st[4], PresentDifferentInGitDir)
 	}
 }

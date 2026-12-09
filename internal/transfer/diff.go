@@ -32,7 +32,23 @@ const (
 	// copy yet (it is sent); StagedUpdate has one (install places it).
 	UpdateCandidate Status = "update-candidate"
 	StagedUpdate    Status = "staged-update"
+	// PresentDifferentInGitDir (protocol 8) is present-different with its
+	// reason: Dst holds a repository file that differs from the manifest's
+	// and that the DESTINATION counts as part of a git directory
+	// (DestGitPaths, which also looks at its own disk), so it is never
+	// replaced, whatever the destination's record says. The driver judges
+	// git directories from the manifest alone and may not know this one;
+	// the status lets it word the stop as a repository change instead of
+	// advising to move the file away, which would install a ref without
+	// its objects. Everything else treats it as present-different.
+	PresentDifferentInGitDir Status = "present-different-in-git-dir"
 )
+
+// Different reports whether s is present-different, with or without the
+// reason PresentDifferentInGitDir gives.
+func (s Status) Different() bool {
+	return s == PresentDifferent || s == PresentDifferentInGitDir
+}
 
 // StagedPath is stagingDir/<id>; the in-flight file is StagedPath+".part";
 // dirs are recorded as StagedPath+".dir" and symlinks as StagedPath+".symlink".
@@ -266,9 +282,13 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 				out[e.ID] = PresentDifferent
 				if gitPaths == nil {
 					gitPaths = DestGitPaths(m, p.DataDir)
+					gitPaths.keepNo = true // Diff only reads
 				}
-				if updatable(e, gitPaths) {
+				switch {
+				case updatable(e, gitPaths):
 					out[e.ID] = updateStatus(&placed, p.DataDir, m, stagingDir, e, sum, st.Mode().Perm(), staged)
+				case repoFile(e) && gitPaths.InGitDir(e.Dst):
+					out[e.ID] = PresentDifferentInGitDir
 				}
 				continue
 			}
@@ -349,7 +369,8 @@ func Pending(m *Manifest, st map[int]Status) []int {
 }
 
 // Blocking lists entries whose status forbids install: present-different,
-// unless force is set and the entry belongs to this session (FFAllowed).
+// unless force is set and the entry belongs to this session (FFAllowed),
+// and present-different-in-git-dir always.
 //
 // Ruling R-P3-B1c: FFAllowed is a SOURCE-computed wire field
 // (manifest.go's Build sets it true only for CatSession, but nothing
@@ -364,7 +385,7 @@ func Blocking(m *Manifest, st map[int]Status, force bool) []Entry {
 	var out []Entry
 	for _, e := range m.Entries {
 		exempt := force && e.FFAllowed && e.Category == session.CatSession
-		if st[e.ID] == PresentDifferent && !exempt {
+		if st[e.ID] == PresentDifferentInGitDir || (st[e.ID] == PresentDifferent && !exempt) {
 			out = append(out, e)
 		}
 	}

@@ -117,8 +117,8 @@ func TestARefreshedIndexIsStillNotAnUpdateCandidate(t *testing.T) {
 	writeFile(t, idx, gitIndex(t, time.Unix(1800000123, 0), map[string]string{"a.go": blobA}))
 	other := gitIndex(t, time.Unix(1700000000, 0), map[string]string{"a.go": blobB})
 	m.Entries[1].SHA256, m.Entries[1].Size = sha(other), int64(len(other))
-	if st := h.diff(t, m); st[1] != PresentDifferent {
-		t.Errorf("index status = %s, want %s", st[1], PresentDifferent)
+	if st := h.diff(t, m); st[1] != PresentDifferentInGitDir {
+		t.Errorf("index status = %s, want %s", st[1], PresentDifferentInGitDir)
 	}
 }
 

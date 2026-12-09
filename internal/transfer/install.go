@@ -403,6 +403,9 @@ func install(ctx context.Context, m *Manifest, st map[int]Status, stagingDir str
 			}
 			rep.ForceOverwritten++
 			installed[e.Dst] = true
+		case PresentDifferentInGitDir:
+			// Not a diverged session copy: --force has nothing to offer.
+			return fmt.Errorf("install %s: the destination's copy differs, and on the destination it is part of a git directory, where nothing is ever replaced; it was kept", e.Dst)
 		case StagedUpdate:
 			if err := v.replacePlaced(stagingDir, e); err != nil {
 				return err

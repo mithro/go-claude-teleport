@@ -78,8 +78,8 @@ func TestAReducedManifestDoesNotHideABareRepository(t *testing.T) {
 			reduced := mk(newRef, false)
 			writeFile(t, StagedPath(h.staging, 2), newRef)
 			st := h.diff(t, reduced)
-			if st[2] != PresentDifferent {
-				t.Errorf("status of the ref with a reduced manifest = %s, want %s", st[2], PresentDifferent)
+			if st[2] != PresentDifferentInGitDir {
+				t.Errorf("status of the ref with a reduced manifest = %s, want %s", st[2], PresentDifferentInGitDir)
 			}
 			// Even told it is an update, Install refuses.
 			st[2] = StagedUpdate
