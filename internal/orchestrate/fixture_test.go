@@ -176,7 +176,12 @@ func selfExe(t *testing.T) string {
 	}
 	builtExeDir = dir
 	for _, b := range [][2]string{{"claude-teleport", "github.com/mithro/go-claude-teleport/cmd/claude-teleport"}, {"claude", "github.com/mithro/go-claude-teleport/test/fakeclaude"}} {
-		cmd := exec.Command("go", "build", "-o", filepath.Join(dir, b[0]), b[1])
+		// Linked with remote.profileToolOff set (it exists only in
+		// claude-teleport; the flag is ignored for fakeclaude): a spawned
+		// claude-teleport must not start the claude-profile of the
+		// machine running the tests, which it would find in /usr/bin
+		// whatever PATH and HOME the test gives it.
+		cmd := exec.Command("go", "build", "-ldflags", "-X github.com/mithro/go-claude-teleport/internal/remote.profileToolOff=1", "-o", filepath.Join(dir, b[0]), b[1])
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", b[0], err, out)
 		}

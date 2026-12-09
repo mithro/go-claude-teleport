@@ -41,6 +41,16 @@ type LocalOptions struct {
 	Probe session.PaneProbe
 	Tmux  tmuxx.Dialer // nil = tmux unavailable
 	Logf  func(string, ...any)
+
+	// StreamFileLines makes a stream served for another host (ServeStream:
+	// the `remote stream` helper) log a line for every file it sends or
+	// receives. It is off unless someone running the helper by hand asks
+	// (--verbose): nothing on the driving side shows those lines, they only
+	// ever reach it inside a failed stream's error, and there they push out
+	// the reason for the failure. A stream this process runs for itself
+	// (OpenStream) always logs them: that is the transfer's progress in the
+	// job log.
+	StreamFileLines bool
 }
 
 // Local is the in-process implementation used on whichever side is local
@@ -105,6 +115,12 @@ func (l *Local) Hello(ctx context.Context) (HostInfo, error) {
 	_, ok := resolveExe("claude-resume", l.paths.Home)
 	info.HasClaudeResume = ok
 	info.Profiles = l.allProfiles()
+	// Why the list above is the naming pattern's although claude-profile
+	// is installed, if that is so. The process that owns the source has
+	// already said it on its stderr (session.ProfileSource.WarnTo) — a
+	// helper's stderr reaches the driver's log too — and this carries it
+	// to where the driver can show it next to the list (doctor HOST).
+	info.ProfilesWarning = l.base.Profiles.Listing().Warning
 	profilePath, hasProfile := resolveExe("claude-profile", l.paths.Home)
 	info.HasClaudeProfile = hasProfile
 	if claudePath, ok := resolveExe("claude", l.paths.Home); ok {
@@ -227,10 +243,14 @@ func isProfileLauncher(claudePath, profilePath string) bool {
 // Session's Paths name the one it was found in, and the driver re-roots
 // the endpoint there with UseConfigDir before asking anything else.
 func (l *Local) ResolveSession(ctx context.Context, sel session.Selector) (*session.Session, error) {
+	l.mu.Lock()
+	own, all := l.paths, session.DistinctPaths(l.allPathsLocked())
+	l.mu.Unlock()
 	if l.OwnConfigDirOnly {
-		return session.Resolve(l.paths, sel, l.opts.Probe)
+		return session.Resolve(own, sel, l.opts.Probe)
 	}
-	return session.ResolveAcross(l.paths, sel, l.opts.Probe)
+	// The same directories Hello reports and LocateSession looks in.
+	return session.ResolveAcrossIn(own, all, sel, l.opts.Probe)
 }
 
 func (l *Local) InventorySession(ctx context.Context, id session.ID) (*session.Inventory, *session.Usage, error) {

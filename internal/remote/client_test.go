@@ -274,7 +274,10 @@ func remoteSubcommand(cmd string) ([]string, bool) {
 func buildTestRemoteExe(t *testing.T) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "claude-teleport")
-	cmd := osexec.Command("go", "build", "-o", out, "github.com/mithro/go-claude-teleport/cmd/claude-teleport")
+	// Linked with remote.profileToolOff set: a spawned claude-teleport must
+	// not start the claude-profile of the machine running the tests, which
+	// it would find in /usr/bin whatever PATH and HOME the test gives it.
+	cmd := osexec.Command("go", "build", "-ldflags", "-X github.com/mithro/go-claude-teleport/internal/remote.profileToolOff=1", "-o", out, "github.com/mithro/go-claude-teleport/cmd/claude-teleport")
 	if o, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build claude-teleport: %v\n%s", err, o)
 	}

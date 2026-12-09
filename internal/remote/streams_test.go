@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +111,9 @@ func TestSendWritesRewriteTempFilesInJobDirNotTmp(t *testing.T) {
 	t.Setenv("TMPDIR", roTmp)
 
 	src, dst := testPaths(t), testPaths(t)
+	// A data directory whose path would be a pattern to a glob: the stale
+	// file planted below must be found there all the same.
+	src.DataDir = filepath.Join(src.Home, "data [x]*?", "claude-teleport")
 	jobID := sid
 	// The transcript's cwd must be prefixed by src.Home for RewriteJSON to
 	// touch it (same note as TestTarStreamSourceToDestInProcess), so the
@@ -140,6 +144,12 @@ func TestSendWritesRewriteTempFilesInJobDirNotTmp(t *testing.T) {
 	if err := srcEP.JournalPut(context.Background(), j); err != nil {
 		t.Fatal(err)
 	}
+	// What an earlier send of this job leaves when it is killed outright:
+	// the next send clears it away.
+	stale := filepath.Join(job.Dir(src.DataDir, jobID), "rewrite-123456.tmp")
+	if err := os.WriteFile(stale, []byte("half a transcript"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r, err := srcEP.OpenStream(context.Background(), StreamTar, jobID, "send:1")
 	if err != nil {
 		t.Fatal(err)
@@ -147,11 +157,54 @@ func TestSendWritesRewriteTempFilesInJobDirNotTmp(t *testing.T) {
 	if _, err := io.Copy(io.Discard, r); err != nil {
 		t.Fatalf("send stream copy: %v", err)
 	}
+	// Read the job directory, not a glob of its path: the path has [x]*?
+	// in it, so a glob would match nothing and the check would never fail.
+	t.Cleanup(func() {
+		entries, err := os.ReadDir(job.Dir(src.DataDir, jobID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left []string
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "rewrite-") && strings.HasSuffix(e.Name(), ".tmp") {
+				left = append(left, e.Name())
+			}
+		}
+		if len(left) != 0 {
+			t.Errorf("rewrite temp files left in the job dir after the send: %v", left)
+		}
+	})
 	if err := r.Close(); err != nil {
 		t.Fatalf("send failed — a rewrite temp file went to the read-only /tmp instead of the job dir: %v", err)
 	}
 	if entries, _ := os.ReadDir(roTmp); len(entries) != 0 {
 		t.Errorf("rewrite temp files leaked into the /tmp stand-in: %v", entries)
+	}
+}
+
+func TestRemoveStaleRewriteFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "jobs [x]*?", "job")
+	if err := os.MkdirAll(filepath.Join(dir, "rewrite-dir.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"rewrite-1.tmp", "rewrite-22.tmp", "manifest.json", "rewrite-1.tmp.keep", "other-rewrite-1.tmp"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeStaleRewriteFiles(dir)
+	removeStaleRewriteFiles(filepath.Join(dir, "not-there")) // no directory: nothing to do
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	// Only regular files named rewrite-*.tmp go.
+	if got, want := strings.Join(left, " "), "manifest.json other-rewrite-1.tmp rewrite-1.tmp.keep rewrite-dir.tmp"; got != want {
+		t.Errorf("left in the directory: %s\nwant: %s", got, want)
 	}
 }
 

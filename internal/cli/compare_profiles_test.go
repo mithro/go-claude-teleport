@@ -114,3 +114,65 @@ func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
 		t.Errorf("two copies: exit %d %s", code, stderr)
 	}
 }
+
+// compare-config goes by each host's claude-profile list, as a teleport
+// does: the name of a local extra profile (outside ~/.claude-NAME, so the
+// path does not show it) finds the same-named profile there; a remote
+// ~/.claude its claude-profile hides is not fallen back to, and can be
+// named.
+func TestCompareConfigRemoteGoesByTheProfileLists(t *testing.T) {
+	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	said := func(stderr string) string {
+		for _, line := range strings.Split(stderr, "\n") {
+			if strings.HasPrefix(line, "comparing ") {
+				return line
+			}
+		}
+		return ""
+	}
+
+	// Here: the session is in the extra profile far.
+	remoteEnv, remoteHome := testEnv(t)
+	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
+	remoteFar := profileDir(t, remoteHome, "far")
+	target, opts, localHome := remoteHost(t, remoteEnv)
+	os.MkdirAll(filepath.Join(localHome, ".claude"), 0o700)
+	far := filepath.Join(localHome, "elsewhere", "far")
+	os.MkdirAll(far, 0o700)
+	os.WriteFile(filepath.Join(far, ".claude.json"), []byte("{}\n"), 0o600)
+	writeProfileTranscript(t, far, filepath.Join(localHome, "proj"), profB, "2026-01-02T00:00:00Z")
+	tool, _ := profileToolListing(t, "default", filepath.Join(localHome, ".claude"), "far", far)
+	localEnv := []string{"HOME=" + localHome, "USER=alice", "PWD=" + localHome, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + noTmux, tool}
+	var out, errOut bytes.Buffer
+	code := Main(append(append([]string{"compare-config", target}, opts...), "--session", profB), strings.NewReader(""), &out, &errOut, localEnv)
+	if code != ExitOK {
+		t.Fatalf("exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	for _, w := range []string{far + " (profile far) here", remoteFar + " (profile far) on " + target, "same name"} {
+		if !strings.Contains(said(errOut.String()), w) {
+			t.Errorf("stderr lacks %q: %s", w, errOut.String())
+		}
+	}
+
+	// There: claude-profile lists work only, and ~/.claude exists.
+	remoteEnv, remoteHome = testEnv(t)
+	remoteWork := profileDir(t, remoteHome, "work")
+	hides, _ := profileToolListing(t, "work", remoteWork)
+	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux, hides)
+	target, opts, localHome = remoteHost(t, remoteEnv)
+	os.MkdirAll(filepath.Join(localHome, ".claude"), 0o700)
+	localEnv = []string{"HOME=" + localHome, "USER=alice", "PWD=" + localHome, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + noTmux}
+	out.Reset()
+	errOut.Reset()
+	code = Main(append([]string{"compare-config", target}, opts...), strings.NewReader(""), &out, &errOut, localEnv)
+	if code != ExitRefused || !strings.Contains(errOut.String(), "claude-profile hides it there") || !strings.Contains(errOut.String(), "profiles on ") {
+		t.Errorf("a hidden remote default must not be compared with unasked: exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	remoteDef := filepath.Join(remoteHome, ".claude")
+	code = Main(append(append([]string{"compare-config", target}, opts...), "--dest-config-dir", remoteDef), strings.NewReader(""), &out, &errOut, localEnv)
+	if line := said(errOut.String()); code != ExitOK || !strings.Contains(line, "with "+remoteDef+" ") || !strings.HasSuffix(line, "on "+target+" (asked for with --dest-config-dir)") {
+		t.Errorf("--dest-config-dir on the hidden remote default: exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+}

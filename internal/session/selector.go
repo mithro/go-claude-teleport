@@ -16,6 +16,14 @@ type Selector struct {
 	TmuxPane   string // $TMUX_PANE when Current (resolution hint)
 }
 
+// OwnEnvironment reports whether the selector names a session by the
+// environment of the process itself: its CLAUDE_CODE_SESSION_ID or its
+// tmux pane. Such a process runs inside (or beside) that session, so the
+// config dir of its own environment is where to look, whatever is hidden.
+func (s Selector) OwnEnvironment() bool {
+	return s.Current && (s.ID != "" || s.TmuxPane != "")
+}
+
 // Env is the environment inside (or near) a session.
 type Env struct {
 	SessionID string // $CLAUDE_CODE_SESSION_ID

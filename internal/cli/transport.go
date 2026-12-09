@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kevinburke/ssh_config"
@@ -42,7 +44,22 @@ func envPaths(env []string) (session.Paths, error) {
 	// slice cannot carry "set to empty" meaningfully — Claude Code treats
 	// an empty value as unset — so a non-empty value is exactly presence.
 	cfg := envValue(env, "CLAUDE_CONFIG_DIR")
-	return session.NewPaths(home, cfg, envValue(env, "XDG_DATA_HOME"), cfg != ""), nil
+	p := session.NewPaths(home, cfg, envValue(env, "XDG_DATA_HOME"), cfg != "")
+	// Which directories are profiles on this host is its claude-profile's
+	// to say; it is asked when (and if) the list is first needed. Where a
+	// list that could not be had is reported is the caller's to say
+	// (warnProfilesTo).
+	p.Profiles = profileSourceFn(context.Background(), home, env)
+	return p, nil
+}
+
+// warnProfilesTo makes p's profile source report, once, on w, that this
+// host's claude-profile could not be asked. For the remote helper w is its
+// stderr, every line of which the driver logs as "remote HOST: …"
+// (remote.NewClient): that is how the other machine's warning reaches the
+// person running the teleport.
+func warnProfilesTo(p session.Paths, w io.Writer) {
+	p.Profiles.WarnTo(func(warning string) { fmt.Fprintf(w, "warning: %s\n", warning) })
 }
 
 // cmdEnv is how Plan 01's Main hands the env slice and stdio to commands:
@@ -301,6 +318,7 @@ func AddTransportCommands(root *cobra.Command) {
 			if err != nil {
 				return fail(ExitUsage, "%v", err)
 			}
+			warnProfilesTo(p, e.stderr)
 			opts, closeProbe := serverLocalOptions(cmd.Context(), e.env, stderrLogf(e.stderr))
 			defer closeProbe()
 			local := remote.NewLocal(p, selfExe(), opts)
@@ -319,8 +337,24 @@ func AddTransportCommands(root *cobra.Command) {
 			if err != nil {
 				return fail(ExitUsage, "%v", err)
 			}
+			warnProfilesTo(p, e.stderr)
 			opts, closeProbe := serverLocalOptions(cmd.Context(), e.env, stderrLogf(e.stderr))
 			defer closeProbe()
+			// The line per file is for someone running this by hand with
+			// --verbose. The driving side never asks for it: it shows none
+			// of this command's stderr unless the stream fails, and then
+			// the lines would crowd out the reason.
+			if opts.StreamFileLines, err = cmd.Flags().GetBool("verbose"); err != nil {
+				return fail(ExitUsage, "remote stream: %v", err)
+			}
+			// The driving side stops a send it has no more use for by
+			// closing the ssh session, which closes this process's stdout.
+			// By default the next write there kills a Go program with
+			// SIGPIPE, and nothing deferred runs: the temporary file a
+			// rewritten transcript is sent from would stay in the job
+			// directory. With the signal ignored the write fails with EPIPE
+			// instead, the send returns that error and cleans up.
+			signal.Ignore(syscall.SIGPIPE)
 			local := remote.NewLocal(p, selfExe(), opts)
 			if err := remote.ServeStream(cmd.Context(), remote.StreamKind(args[0]), args[1], args[2], e.stdin, e.stdout, local); err != nil {
 				return fail(ExitFailed, "%v", err)
