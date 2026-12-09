@@ -92,15 +92,17 @@ func removeStaleNoTmux(base string, now time.Time) {
 	}
 }
 
-// The directories this test binary made for sockets and for TMUX_TMPDIR.
+// The directories this test binary made for sockets and for TMUX_TMPDIR,
+// keyed by the path each was registered under and holding that path with
+// its symlinks resolved, as it was when it was registered.
 var (
 	ownedMu sync.Mutex
-	owned   = map[string]bool{}
+	owned   = map[string]string{}
 )
 
 func own(dir string) {
 	ownedMu.Lock()
-	owned[filepath.Clean(dir)] = true
+	owned[filepath.Clean(dir)] = resolve(dir)
 	ownedMu.Unlock()
 }
 
@@ -108,6 +110,52 @@ func disown(dir string) {
 	ownedMu.Lock()
 	delete(owned, filepath.Clean(dir))
 	ownedMu.Unlock()
+}
+
+// TempDir is t.TempDir(), registered as a directory this test made until
+// the test ends, so that it, or a path inside it, may be a $TMUX_TMPDIR or
+// the socket in a $TMUX that TmuxHidden accepts. A plain t.TempDir() is
+// not accepted: the testing package does not say which directories it
+// made, and one cannot be told from another program's by its name.
+func TempDir(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	Own(t, dir)
+	return dir
+}
+
+// Own registers dir, which the test made itself and in which no tmux
+// server other than its own can be listening, as the test's own until the
+// test ends. It is for a directory made other than with TempDir or Dir.
+func Own(t testing.TB, dir string) {
+	t.Helper()
+	if !filepath.IsAbs(dir) {
+		t.Fatalf("testsock.Own(%q): not an absolute path", dir)
+	}
+	own(dir)
+	t.Cleanup(func() { disown(dir) })
+}
+
+// resolve is p, made absolute, with the symlinks in the longest part of it
+// that exists resolved and the rest, which does not exist yet, appended as
+// it is.
+func resolve(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	var rest []string
+	for {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(append([]string{r}, rest...)...)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Join(append([]string{p}, rest...)...)
+		}
+		rest = append([]string{filepath.Base(p)}, rest...)
+		p = parent
+	}
 }
 
 // TmuxHidden reports what in env (KEY=VALUE strings) would let tmux

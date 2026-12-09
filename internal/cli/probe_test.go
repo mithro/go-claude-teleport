@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -124,7 +125,7 @@ func TestAppProbeDialsAServerOnceThroughASymlinkedTmuxTmpdir(t *testing.T) {
 // With no server running there is nothing to probe, and that must stay a
 // quiet nil rather than an error: plenty of hosts have no tmux.
 func TestAppProbeIsNilWithoutAServer(t *testing.T) {
-	a := &app{env: map[string]string{"HOME": t.TempDir(), "TMUX_TMPDIR": t.TempDir()}, logf: t.Logf}
+	a := &app{env: map[string]string{"HOME": t.TempDir(), "TMUX_TMPDIR": testsock.TempDir(t)}, logf: t.Logf}
 	if p := a.probe(); p != nil {
 		t.Errorf("probe = %v, want nil with no server", p)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
@@ -53,7 +54,7 @@ func TestListCoversEveryProfile(t *testing.T) {
 	work := profileDir(t, home, "work")
 	writeProfileTranscript(t, filepath.Join(home, ".claude"), "/w/a", profA, "2026-01-01T00:00:00Z")
 	writeProfileTranscript(t, work, "/w/b", profB, "2026-01-02T00:00:00Z")
-	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux")}
+	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + testsock.TempDir(t)}
 
 	code, out, stderr := run(t, env, "list")
 	if code != ExitOK {
@@ -92,7 +93,7 @@ func TestListCoversEveryProfile(t *testing.T) {
 func TestListSingleConfigDirHasNoProfileColumn(t *testing.T) {
 	home := t.TempDir()
 	writeProfileTranscript(t, filepath.Join(home, ".claude"), "/w/a", profA, "2026-01-01T00:00:00Z")
-	code, out, stderr := run(t, []string{"HOME=" + home, "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux")}, "list")
+	code, out, stderr := run(t, []string{"HOME=" + home, "TMUX_TMPDIR=" + testsock.TempDir(t)}, "list")
 	if code != ExitOK || strings.Contains(out, "PROFILE") || !strings.Contains(out, "aaaaaaaa  idle") {
 		t.Fatalf("exit %d\n%s%s", code, out, stderr)
 	}
@@ -104,7 +105,7 @@ func TestInspectFindsASessionInAProfile(t *testing.T) {
 	os.MkdirAll(filepath.Join(home, ".claude"), 0o700)
 	work := profileDir(t, home, "work")
 	writeProfileTranscript(t, work, "/w/b", profB, "2026-01-02T00:00:00Z")
-	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux")}
+	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + testsock.TempDir(t)}
 	for _, sel := range []string{profB, "bbbbbbbb"} {
 		code, out, stderr := run(t, env, "inspect", sel)
 		if code != ExitOK || !strings.Contains(out, filepath.Join(work, "projects")) {
@@ -490,7 +491,7 @@ func TestDoctorReportsProfiles(t *testing.T) {
 func TestInspectHostPlansIntoTheSameNamedProfile(t *testing.T) {
 	claudeDir := harness.Build(t)
 	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 
 	remoteEnv, remoteHome := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)

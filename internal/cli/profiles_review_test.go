@@ -12,6 +12,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/transfer"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
@@ -24,7 +25,7 @@ func TestConfigDirFlagRestrictsTheSearch(t *testing.T) {
 	os.MkdirAll(filepath.Join(def, "projects"), 0o700)
 	work := profileDir(t, home, "work")
 	writeProfileTranscript(t, work, "/w/b", profB, "2026-01-02T00:00:00Z")
-	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux")}
+	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + testsock.TempDir(t)}
 
 	code, out, stderr := run(t, env, "inspect", profB, "--config-dir", def)
 	if code != ExitRefused {
@@ -45,7 +46,7 @@ func TestSymlinkedConfigDirIsOneProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProfileTranscript(t, work, "/w/b", profB, "2026-01-02T00:00:00Z")
-	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux")}
+	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + testsock.TempDir(t)}
 
 	code, out, stderr := run(t, env, "inspect", profB)
 	if code != ExitOK {
@@ -63,7 +64,7 @@ func TestFromRefusesADestinationConfigDirThatDoesNotExist(t *testing.T) {
 	home := t.TempDir()
 	os.MkdirAll(filepath.Join(home, ".claude"), 0o700)
 	missing := filepath.Join(home, ".claude-typo")
-	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux")}
+	env := []string{"HOME=" + home, "TMUX_TMPDIR=" + testsock.TempDir(t)}
 	code, _, stderr := run(t, env, "--from", "h.example", "--config-dir", missing, profB)
 	if code != ExitRefused || !strings.Contains(stderr, "not an existing directory") {
 		t.Errorf("exit %d: %s", code, stderr)
@@ -81,7 +82,7 @@ func TestTeleportConfigDirFlagRestrictsTheSearch(t *testing.T) {
 	// host for its Claude Code version.
 	claudeDir := harness.Build(t)
 	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 	remoteEnv, _ := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
 	target, opts, localHome := remoteHost(t, remoteEnv)

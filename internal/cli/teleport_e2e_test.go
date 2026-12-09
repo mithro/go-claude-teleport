@@ -13,6 +13,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/job"
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
@@ -97,7 +98,7 @@ func TestTeleportEndToEndLocalToLocal(t *testing.T) {
 	// real default /tmp/tmux-<uid> and can find and touch THIS machine's
 	// own tmux server, which the implementer rules forbid outright — this
 	// test wants (and asserts, via State: "idle") the no-tmux path.
-	env := []string{"HOME=" + srcHome, "PATH=" + claudeDir + string(os.PathListSeparator) + oldPath, "TMUX_TMPDIR=" + filepath.Join(root, "no-tmux-here")}
+	env := []string{"HOME=" + srcHome, "PATH=" + claudeDir + string(os.PathListSeparator) + oldPath, "TMUX_TMPDIR=" + testsock.TempDir(t)}
 	a := &app{env: parseEnv(env), selfExe: exe, logf: t.Logf}
 	if err := a.ensurePaths(); err != nil {
 		t.Fatal(err)

@@ -73,7 +73,7 @@ func TestTmuxDiscoveryStaysInTheTestsOwnDirectories(t *testing.T) {
 	if got, want := tmuxSocketDir([]string{"HOME=/nonexistent"}), tmuxx.SocketDir(private, uid); got != want {
 		t.Errorf("tmuxSocketDir with no TMUX_TMPDIR = %q, want %q under the private directory", got, want)
 	}
-	mine := filepath.Join(t.TempDir(), "x")
+	mine := filepath.Join(testsock.TempDir(t), "x")
 	if got, want := tmuxSocketDir([]string{"TMUX_TMPDIR=" + mine}), tmuxx.SocketDir(mine, uid); got != want {
 		t.Errorf("tmuxSocketDir = %q, want %q", got, want)
 	}
