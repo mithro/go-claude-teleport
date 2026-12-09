@@ -65,10 +65,11 @@ jobs:
         run: |
           set -euo pipefail
           d=${XDG_RUNTIME_DIR:-}
-          if [ -n "$d" ] && [ -w "$d" ] && [ "${#d}" -le 45 ]; then
+          # The tests ignore a relative one, as the XDG spec says to.
+          if [ "${d#/}" != "$d" ] && [ -w "$d" ] && [ "${#d}" -le 45 ]; then
             echo "XDG_RUNTIME_DIR is already $d (${#d} bytes)"
           else
-            echo "XDG_RUNTIME_DIR is '$d' (${#d} bytes): unset, not writable or too long"
+            echo "XDG_RUNTIME_DIR is '$d' (${#d} bytes): unset, relative, not writable or too long"
             d=$(mktemp -d "${RUNNER_TEMP:-$HOME}/xdg.XXXXXX")
             chmod 700 "$d"
             echo "XDG_RUNTIME_DIR=$d" >> "$GITHUB_ENV"
