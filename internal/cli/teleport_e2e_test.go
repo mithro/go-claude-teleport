@@ -13,6 +13,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/job"
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
@@ -20,18 +21,8 @@ const teleportE2ESID = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
 
 var builtTeleportExe, builtTeleportExeDir string
 
-// TestMain removes the build directory buildTeleportExe fills in: the
-// binary is cached for the whole test binary (see the comment below), so
-// no single test's t.Cleanup can remove it and it would otherwise be left
-// behind in the system temp directory by every run (finding A19). PATH is
-// not touched here — the callers use t.Setenv, which testing restores.
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if builtTeleportExeDir != "" {
-		os.RemoveAll(builtTeleportExeDir)
-	}
-	os.Exit(code)
-}
+// TestMain (hermetic_test.go) removes the build directory buildTeleportExe
+// fills in.
 
 // buildTeleportExe builds cmd/claude-teleport once per test binary; the
 // real orchestrate.RunJob path is only reachable through a real process
@@ -107,7 +98,7 @@ func TestTeleportEndToEndLocalToLocal(t *testing.T) {
 	// real default /tmp/tmux-<uid> and can find and touch THIS machine's
 	// own tmux server, which the implementer rules forbid outright — this
 	// test wants (and asserts, via State: "idle") the no-tmux path.
-	env := []string{"HOME=" + srcHome, "PATH=" + claudeDir + string(os.PathListSeparator) + oldPath, "TMUX_TMPDIR=" + filepath.Join(root, "no-tmux-here")}
+	env := []string{"HOME=" + srcHome, "PATH=" + claudeDir + string(os.PathListSeparator) + oldPath, "TMUX_TMPDIR=" + testsock.TempDir(t)}
 	a := &app{env: parseEnv(env), selfExe: exe, logf: t.Logf}
 	if err := a.ensurePaths(); err != nil {
 		t.Fatal(err)

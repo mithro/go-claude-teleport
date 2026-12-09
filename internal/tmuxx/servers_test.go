@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 )
 
 // fakeDial treats any socket path in `live` as a running server.
@@ -18,6 +20,13 @@ func fakeDial(live map[string]bool) Dialer {
 		}
 		return nil, ErrNoServer
 	}
+}
+
+// sockDir is a directory short enough to bind this package's test sockets
+// in, whatever $TMPDIR is (see testsock). Their names are all under 16 bytes.
+func sockDir(t *testing.T) string {
+	t.Helper()
+	return testsock.Dir(t, 16)
 }
 
 func mkSocket(t *testing.T, dir, name string) string {
@@ -33,7 +42,7 @@ func mkSocket(t *testing.T, dir, name string) string {
 }
 
 func TestFindServerOrder(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	main := mkSocket(t, dir, "main")
 	def := mkSocket(t, dir, "default")
 	other := mkSocket(t, dir, "other")
@@ -78,7 +87,7 @@ func TestListServersMissingDir(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Errorf("got %v %v", got, err)
 	}
-	dir := t.TempDir()
+	dir := sockDir(t)
 	mkSocket(t, dir, "a")
 	os.WriteFile(filepath.Join(dir, "notasocket"), nil, 0o600)
 	got, err = ListServers(dir)

@@ -19,8 +19,9 @@ import (
 // Both hosts share one real tmux server (the pane shells inherit the
 // server's environment, so the server is started with the DESTINATION's
 // HOME/CLAUDE_CONFIG_DIR and the source pane exports its own). The server
-// runs on a throwaway, unique -L socket (tmuxx.StartTestServer) killed in
-// t.Cleanup — never the user's own tmux server.
+// runs on a throwaway socket of its own, named with -S
+// (tmuxx.StartTestServer), and is killed in t.Cleanup — never the user's
+// own tmux server.
 func TestLiveTeleportRunning(t *testing.T) {
 	src := newHost(t, "laptop.example", "alice", nil)
 	dst := newHost(t, "big-storage.example", "bob", nil)

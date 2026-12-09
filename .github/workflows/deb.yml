@@ -50,6 +50,35 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sudo apt-get update && sudo apt-get install -y tmux git
+      # Tests that bind a unix socket need a short directory when their own
+      # temp directory is too long for one (internal/testsock), and look for
+      # it in $XDG_RUNTIME_DIR, then /run/user/<uid>. With neither they
+      # fail here (CI=true) rather than skip. The hosted runner has a
+      # writable XDG_RUNTIME_DIR today, which this step reports and keeps;
+      # the rest is for a runner that has none. A socket path may be 103
+      # bytes, and under the directory the tests add
+      # /ct-test-<10 digits> (19) + /tmux-<uid> (10)
+      # + /claude-teleport-test-<pid> (29) = 58, so the directory itself
+      # may be 45 bytes: $RUNNER_TEMP (/home/runner/work/_temp, 23)
+      # + /xdg.XXXXXX (11) is 34.
+      - name: A short XDG_RUNTIME_DIR for test sockets
+        run: |
+          set -euo pipefail
+          d=${XDG_RUNTIME_DIR:-}
+          # The tests ignore a relative one, as the XDG spec says to.
+          if [ "${d#/}" != "$d" ] && [ -w "$d" ] && [ "${#d}" -le 45 ]; then
+            echo "XDG_RUNTIME_DIR is already $d (${#d} bytes)"
+          else
+            echo "XDG_RUNTIME_DIR is '$d' (${#d} bytes): unset, relative, not writable or too long"
+            d=$(mktemp -d "${RUNNER_TEMP:-$HOME}/xdg.XXXXXX")
+            chmod 700 "$d"
+            echo "XDG_RUNTIME_DIR=$d" >> "$GITHUB_ENV"
+            echo "XDG_RUNTIME_DIR set to $d (${#d} bytes)"
+          fi
+          if [ "${#d}" -gt 45 ]; then
+            echo "::error::$d is ${#d} bytes: too long for the tests' unix sockets (45 at most)"
+            exit 1
+          fi
       - run: go vet ./...
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
@@ -108,8 +137,9 @@ jobs:
           - {arch: arm64, binarch: arm64, runner: ubuntu-24.04-arm, platform: linux/arm64,
              suites: [trixie, forky, sid]}
           # fatbuild.py's arm is ARMv6 (GOARM=6), so it also runs on
-          # Raspbian's ARMv6 Raspberry Pis. The arm64 runners execute armhf
-          # natively.
+          # Raspbian's ARMv6 Raspberry Pis. Its install test always runs
+          # under QEMU, on purpose: not every arm64 runner host executes
+          # armhf natively, and QEMU behaves the same on all of them.
           - {arch: armhf, binarch: arm, runner: ubuntu-24.04-arm, platform: linux/arm/v7,
              suites: [trixie, forky, sid, raspbian-trixie, raspbian-forky]}
           # No riscv64 runner: its install test runs under QEMU.
@@ -191,8 +221,31 @@ jobs:
           BINARY_VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "$ARCH" = riscv64 ]; then
-            docker run --privileged --rm tonistiigi/binfmt --install riscv64
+          # Register QEMU for every platform the runner can't be relied on to
+          # execute itself. riscv64 has no runner. armhf runs on the arm64
+          # runners, but not every arm64 host executes 32-bit ARM (AArch32)
+          # code: on some the container fails with "exec format error". The
+          # binfmt_misc entry takes precedence over native execution, so
+          # armhf now runs under QEMU on every host, even those that could
+          # run it natively. That is deliberate: it behaves the same
+          # everywhere, at the cost of a slower test. amd64 and arm64 are the
+          # runners' own; i386 runs on the amd64 kernel.
+          case "$PLATFORM" in
+            linux/riscv64) emu=riscv64 ;;
+            linux/arm/*)   emu=arm ;;
+            *)             emu= ;;
+          esac
+          if [ -n "$emu" ]; then
+            docker run --privileged --rm tonistiigi/binfmt --install "$emu"
+          fi
+          # Fail here, with a clear message, if the platform still can't run.
+          # The pull comes first, on its own, so a registry failure shows
+          # docker's error rather than this message.
+          first="${SUITES%% *}"
+          docker pull --platform "$PLATFORM" "debian:${first#raspbian-}"
+          if ! docker run --rm --platform "$PLATFORM" "debian:${first#raspbian-}" true; then
+            echo "::error::this $(uname -m) runner can't run $PLATFORM containers (binfmt: ${emu:-none installed})"
+            exit 1
           fi
           for suite in $SUITES; do
             # A Raspbian suite's package is tested in Debian armhf of the same

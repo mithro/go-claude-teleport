@@ -14,6 +14,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -148,7 +149,9 @@ var builtExe, builtExeDir string
 // parallel, so the unsynchronised cache below is safe as written.
 func TestMain(m *testing.M) {
 	oldPath, hadPath := os.LookupEnv("PATH")
-	code := m.Run()
+	// testsock.Main: the developer's own tmux servers are out of reach of
+	// every test here and of every claude and claude-teleport they start.
+	code := testsock.Main(m)
 	if builtExeDir != "" {
 		os.RemoveAll(builtExeDir)
 		if hadPath {

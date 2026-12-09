@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/mithro/go-claude-teleport/internal/sshx/sshtest"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 )
 
 // testAgent serves an in-memory ssh-agent holding one key on a unix
@@ -25,7 +26,7 @@ func testAgent(t *testing.T) string {
 	if err := ring.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(t.TempDir(), "a.sock")
+	sock := filepath.Join(testsock.Dir(t, len("a.sock")), "a.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Skipf("unix socket unavailable: %v", err)

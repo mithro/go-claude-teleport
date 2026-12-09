@@ -31,6 +31,7 @@ import (
 
 	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -51,7 +52,7 @@ func TestMain(m *testing.M) {
 		runExitHelper(os.Args[2:])
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testsock.Main(m)) // the developer's tmux servers stay out of reach
 }
 
 // runExitHelper is the real child process cases (a)-(c) below exercise

@@ -18,6 +18,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/job"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/transfer"
 )
 
@@ -32,7 +33,7 @@ const streamTestJob = "9c8b7a6f-5e4d-4c3b-a2b1-0f9e8d7c6b5a"
 func streamSendJob(t *testing.T, size int) (env []string, transcript, jobDir string) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home", "alice")
-	env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + t.TempDir()}
+	env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + testsock.TempDir(t)}
 	paths, err := envPaths(env)
 	if err != nil {
 		t.Fatal(err)

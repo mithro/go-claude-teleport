@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/procx"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 )
 
 // TestMain turns this test binary into the freezer helper or a "freeze
@@ -43,7 +44,7 @@ func TestMain(m *testing.M) {
 			select {}
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testsock.Main(m)) // the developer's tmux servers stay out of reach
 }
 
 // TestFreezerRestoresPaneForeground is R-P3-F1 end to end,
@@ -55,10 +56,6 @@ func TestMain(m *testing.M) {
 // until somebody asks the shell to foreground it again. When the freeze's
 // owner is SIGKILLed there is no caller left to do that, so the freezer
 // helper must: it was handed the pane at Freeze time.
-//
-// The name is kept short on purpose: StartTestServer builds the tmux
-// socket path out of the test's temp dir AND its name, and a unix socket
-// path over ~108 bytes cannot be bound.
 func TestFreezerRestoresPaneForeground(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {

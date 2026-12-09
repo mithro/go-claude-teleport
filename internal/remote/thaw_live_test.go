@@ -17,6 +17,7 @@ import (
 
 	"github.com/mithro/go-claude-teleport/internal/procx"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -54,7 +55,7 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testsock.Main(m)) // the developer's tmux servers stay out of reach
 }
 
 // fakeClaude stands in for Claude Code in the pane. Three behaviours
@@ -114,10 +115,6 @@ func fakeClaude(logPath string) {
 // syntax error and the thawed job stays stopped in the background with the
 // shell owning the tty. Thaw must therefore hand the terminal over BEFORE
 // anything continues the job (ruling R-P3-PROOF-5 item 1).
-//
-// The name is deliberately short: StartTestServer builds the socket path
-// from the temp dir AND the test name, and a unix socket path over ~108
-// bytes cannot be bound.
 func TestThawFg(t *testing.T) {
 	p := startFrozenJob(t)
 	l := NewLocal(testPaths(t), p.self, LocalOptions{

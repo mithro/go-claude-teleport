@@ -106,6 +106,9 @@ func parseEnv(env []string) map[string]string {
 // Main runs the CLI and returns the process exit code. It never calls
 // os.Exit, so tests drive it directly.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer, env []string) int {
+	if tmuxTestEnv != nil {
+		env = tmuxTestEnv(env) // tests only: see tmuxTestEnv
+	}
 	a := &app{stdin: stdin, stdout: stdout, stderr: stderr, env: parseEnv(env)}
 	a.selfExe = selfExe()
 	a.logf = stderrLogf(stderr)

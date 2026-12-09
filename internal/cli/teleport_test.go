@@ -15,6 +15,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/transfer"
 )
 
@@ -117,7 +118,7 @@ func fixtureApp(t *testing.T) (*app, *bytes.Buffer) {
 	env := []string{"HOME=/home/alice", "CLAUDE_CONFIG_DIR=../session/testdata/config",
 		"XDG_DATA_HOME=" + filepath.Join(dir, "share"), "PATH=/usr/bin:/bin",
 		// somewhere with no tmux server: never touch this machine's own
-		"TMUX_TMPDIR=" + filepath.Join(dir, "no-tmux-here")}
+		"TMUX_TMPDIR=" + testsock.TempDir(t)}
 	var out bytes.Buffer
 	a := &app{env: parseEnv(env), logf: t.Logf, stdout: &out, stderr: &out}
 	if err := a.ensurePaths(); err != nil {
