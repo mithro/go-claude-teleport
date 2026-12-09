@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/claudecfg"
@@ -138,6 +139,10 @@ func remoteCommand(exe string, argv []string) string {
 // to grow without bound.
 const maxCapturedStderrLines = 10
 
+// maxCapturedStderrLine is how much of each of those lines is kept: they are
+// joined into one error message, and a line can be up to maxStderrLine long.
+const maxCapturedStderrLine = 400
+
 // NewClient runs `<exe> remote serve` over ssh (via remoteCommand's PATH
 // fallback, HK-2) and performs hello.
 func NewClient(ctx context.Context, ssh *sshx.Client, remoteExe string, logf func(string, ...any)) (*Client, error) {
@@ -160,22 +165,26 @@ func NewClient(ctx context.Context, ssh *sshx.Client, remoteExe string, logf fun
 	// pipe reports EOF, which p.Close() below forces on the error path;
 	// waiting on it there (bounded — see the select below) avoids a race
 	// between reading the buffer and the scanner goroutine still filling it.
+	//
+	// scanLines, not a bufio.Scanner: a Scanner stops for good at a line
+	// longer than its buffer (64 KiB), and from then on nothing would read
+	// the helper's stderr. This connection's responses share the ssh
+	// channel's flow-control window with that stderr (stderr.go), so every
+	// later call would hang once 2 MiB of it had gone unread (issue #34).
 	var stderrMu sync.Mutex
 	var stderrLines []string
 	collecting := true
 	stderrDone := make(chan struct{})
 	go func() {
 		defer close(stderrDone)
-		sc := bufio.NewScanner(p.Stderr)
-		for sc.Scan() {
-			line := sc.Text()
+		scanLines(p.Stderr, maxStderrLine, func(line string) {
 			logf("remote %s: %s", ssh, line)
 			stderrMu.Lock()
 			if collecting && len(stderrLines) < maxCapturedStderrLines {
-				stderrLines = append(stderrLines, line)
+				stderrLines = append(stderrLines, clipLine(line, maxCapturedStderrLine))
 			}
 			stderrMu.Unlock()
-		}
+		})
 	}()
 	openStream := func(ctx context.Context, kind StreamKind, jobID, streamID string) (io.ReadWriteCloser, error) {
 		// streamID carries the direction (streams.go's table): "send:<n>"
@@ -192,7 +201,18 @@ func NewClient(ctx context.Context, ssh *sshx.Client, remoteExe string, logf fun
 		if err != nil {
 			return nil, fmt.Errorf("open stream %s/%s on %s: %w", kind, streamID, ssh, err)
 		}
-		st := &sshStream{p: sp, kind: kind, id: streamID}
+		// The remote's stderr is read from here on, not just in Close: the
+		// helper writes a line to it for every file it sends or receives,
+		// and unread stderr stalls the stream itself (stderr.go, issue #34).
+		st := &sshStream{p: sp, kind: kind, id: streamID, stderr: drainStderr(sp.Stderr, maxStreamStderr)}
+		if dir == "recv" {
+			// Nothing reads a recv-direction stream (the driver only writes
+			// into it) and its helper writes nothing to stdout, but anything
+			// that did arrive there would count against the same window as
+			// the stderr above, so it is read and dropped all the same.
+			st.stdoutDone = make(chan struct{})
+			go func() { defer close(st.stdoutDone); io.Copy(io.Discard, sp.Stdout) }()
+		}
 		// Half-close contract (documented on ServeStream in server.go): for
 		// send-direction streams (the remote host produces data; this driver
 		// has nothing to write) the client half-closes stdin immediately,
@@ -255,6 +275,17 @@ type sshStream struct {
 	kind StreamKind
 	id   string
 
+	// stderr has been reading the remote's stderr since the stream was
+	// opened. stdoutDone is set on a recv-direction stream only: its stdout
+	// is being read and dropped, and this is closed when that has ended.
+	stderr     *stderrTail
+	stdoutDone chan struct{}
+
+	// readEnded is set once Read has reported EOF or an error: the caller
+	// has seen all there is. Close on a send-direction stream without it is
+	// the caller giving up part-way.
+	readEnded atomic.Bool
+
 	cwOnce sync.Once
 	cwErr  error
 
@@ -262,7 +293,27 @@ type sshStream struct {
 	closeErr  error
 }
 
-func (s *sshStream) Read(b []byte) (int, error)  { return s.p.Stdout.Read(b) }
+// ErrStreamAbandoned is what Close reports for a send-direction stream that
+// was closed before it had been read to its end: the remote was stopped
+// part-way, so nothing is known about whether it would have succeeded.
+var ErrStreamAbandoned = errors.New("closed before the remote had finished sending")
+
+// Read reads what the remote sends on a send-direction stream. A
+// recv-direction stream carries nothing back (Endpoint.OpenStream): as with
+// Local's stream, Read on one waits for the remote to finish and then
+// reports EOF.
+func (s *sshStream) Read(b []byte) (int, error) {
+	if s.stdoutDone != nil {
+		<-s.stdoutDone
+		return 0, io.EOF
+	}
+	n, err := s.p.Stdout.Read(b)
+	if err != nil {
+		s.readEnded.Store(true)
+	}
+	return n, err
+}
+
 func (s *sshStream) Write(b []byte) (int, error) { return s.p.Stdin.Write(b) }
 
 // CloseWrite half-closes stdin, signalling end-of-inbound to the remote
@@ -286,23 +337,35 @@ func (s *sshStream) CloseWrite() error {
 	return s.cwErr
 }
 
-// Close half-closes stdin (a no-op if CloseWrite already ran), drains any
-// trailing stdout and the remote stderr, then waits for the remote process:
-// a non-zero exit becomes the error, with the drained remote stderr text.
-// Idempotent.
+// Close half-closes stdin (a no-op if CloseWrite already ran), waits for the
+// remote's stdout and stderr to end, then waits for the remote process: a
+// non-zero exit becomes the error, with the end of the remote stderr text
+// (at most maxStreamStderr bytes of it; the error says so when there was
+// more). Idempotent.
+//
+// A send-direction stream that has not been read to its end is abandoned
+// instead: its session is closed, which stops the remote, and Close reports
+// ErrStreamAbandoned. Waiting would mean reading everything the remote still
+// has to send, however much that is, only to throw it away; a caller that
+// stops reading part-way (the destination failed, say) has no use for it.
 func (s *sshStream) Close() error {
 	s.closeOnce.Do(func() {
 		s.CloseWrite()
-		var stderr strings.Builder
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); io.Copy(io.Discard, s.p.Stdout) }()
-		go func() { defer wg.Done(); io.Copy(&stderr, s.p.Stderr) }()
-		wg.Wait()
+		if s.stdoutDone == nil && !s.readEnded.Load() {
+			s.p.Close()
+			s.stderr.Wait()
+			s.p.Wait()
+			s.closeErr = fmt.Errorf("stream %s/%s: %w", s.kind, s.id, ErrStreamAbandoned)
+			return
+		}
+		if s.stdoutDone != nil {
+			<-s.stdoutDone
+		}
+		s.stderr.Wait()
 		err := s.p.Wait()
 		s.p.Close()
 		if err != nil {
-			s.closeErr = fmt.Errorf("stream %s/%s: %w: %s", s.kind, s.id, err, strings.TrimSpace(stderr.String()))
+			s.closeErr = fmt.Errorf("stream %s/%s: %w: %s", s.kind, s.id, err, s.stderr.String())
 		}
 	})
 	return s.closeErr
