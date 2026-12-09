@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 )
 
@@ -51,7 +52,7 @@ func liveSockets(t *testing.T, dir string, byName map[string][]string) {
 // rather than refusing because no server is named like the source's
 // socket.
 func TestLocalInventoryTmuxPrefersTheSessionsServer(t *testing.T) {
-	dir := t.TempDir()
+	dir := testsock.Dir(t, len("main"))
 	liveSockets(t, dir, map[string][]string{
 		"main": {"default", "bmc"},
 		"work": {"pcbs"},

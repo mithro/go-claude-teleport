@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
@@ -224,13 +225,17 @@ func TestRunChild(t *testing.T) {
 	c.Wait()
 }
 
-// The tmux field is exercised only when a tmux server is reachable.
+// TestMain keeps the developer's own tmux servers out of reach: the fake
+// asks whatever server $TMUX names (tmuxRef), and the tests start it with
+// this process's environment.
+func TestMain(m *testing.M) { os.Exit(testsock.Main(m)) }
+
+// The tmux field is exercised only when tmux is installed (the helper
+// skips otherwise). The server is the test's own (testsock.TmuxServer): a
+// private socket, no ~/.tmux.conf, killed and checked gone afterwards.
 func TestTmuxField(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux not installed")
-	}
 	e := setup(t)
-	sock := filepath.Join(t.TempDir(), "sock")
+	sock, _ := testsock.TmuxServer(t)
 	tm := func(args ...string) string {
 		out, err := exec.Command("tmux", append([]string{"-S", sock}, args...)...).Output()
 		if err != nil {
@@ -238,8 +243,7 @@ func TestTmuxField(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	tm("new-session", "-d", "-s", "ft", "-x", "80", "-y", "24")
-	defer exec.Command("tmux", "-S", sock, "kill-server").Run()
+	tm("new-session", "-d", "-s", "ft", "-x", "80", "-y", "24", "tail -f /dev/null")
 	pane := tm("display-message", "-p", "-t", "ft:0", "#{pane_id}")
 	c := e.cmd(t, []string{"TMUX=" + sock + ",1,0", "TMUX_PANE=" + pane}, "--session-id", sid)
 	stdin, _ := c.StdinPipe()

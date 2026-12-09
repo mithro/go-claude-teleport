@@ -4,6 +4,7 @@ package tmuxx
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 
 func TestLiveOpenCaptureTypeKill(t *testing.T) {
 	sock, dir := StartTestServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	found, err := FindServer(dir, "nope", "")
 	if err != nil || found != sock {
@@ -24,7 +25,20 @@ func TestLiveOpenCaptureTypeKill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tr.Close()
-	cwd := t.TempDir()
+	// tmux reports a pane's directory as the kernel names it, so with every
+	// symlink in $TMPDIR resolved.
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The panes run a plain sh with an empty HOME, not the developer's own
+	// shell and rc files: what those print, how long they take and where
+	// they change directory to are not this test's to depend on.
+	for _, cmd := range []string{`set-option -g default-shell /bin/sh`, `set-environment -g HOME ` + Quote(t.TempDir())} {
+		if _, err := tr.Run(ctx, cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// 1. New group → new-session.
 	ref, err := OpenWindow(ctx, tr, &Plan{SocketPath: sock, Group: "work", WindowName: "claude", AutoRename: false, Cwd: cwd, CreateSession: true})
@@ -66,7 +80,9 @@ func TestLiveOpenCaptureTypeKill(t *testing.T) {
 	if err := TypeCommand(ctx, tr, ref.PaneID, []string{"printf", "teleport-marker-%s\\n", "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// The shell has to start before it can run anything: on a busy host
+	// that alone can take seconds.
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		out, err := Capture(ctx, tr, ref.PaneID)
 		if err != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/sshx/sshtest"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
 
@@ -246,7 +247,7 @@ func TestInspectHostShowsPlan(t *testing.T) {
 	claudeDir := harness.Build(t)
 	oldPath := os.Getenv("PATH")
 	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+oldPath)
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 
 	remoteEnv, remoteHome := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
@@ -286,7 +287,7 @@ func TestInspectHostDoesNotClobberExistingJobManifest(t *testing.T) {
 	claudeDir := harness.Build(t)
 	oldPath := os.Getenv("PATH")
 	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+oldPath)
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 
 	remoteEnv, remoteHome := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
@@ -348,7 +349,7 @@ func TestInspectHostNeverLeaksProjectEntrySecrets(t *testing.T) {
 	claudeDir := harness.Build(t)
 	oldPath := os.Getenv("PATH")
 	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+oldPath)
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 
 	remoteEnv, remoteHome := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
@@ -408,7 +409,7 @@ func TestInspectHostRefusedOnBlockingDrift(t *testing.T) {
 	claudeDir := harness.Build(t)
 	oldPath := os.Getenv("PATH")
 	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+oldPath)
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 
 	remoteEnv, remoteHome := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
@@ -445,7 +446,7 @@ func TestInspectHostLeavesNoThrowawayJobDirBehind(t *testing.T) {
 	claudeDir := harness.Build(t)
 	oldPath := os.Getenv("PATH")
 	t.Setenv("PATH", claudeDir+string(os.PathListSeparator)+oldPath)
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 
 	remoteEnv, remoteHome := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)

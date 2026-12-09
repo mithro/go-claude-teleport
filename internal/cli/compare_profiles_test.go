@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 )
 
 // compare-config against a host with several config dirs compares with
 // the one a teleport would use, for the same reason, and says both.
 func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 	remoteEnv, remoteHome := testEnv(t)
 	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+noTmux)
 	remoteWork := profileDir(t, remoteHome, "work")
@@ -121,7 +123,7 @@ func TestCompareConfigRemoteChoosesWhatATeleportWould(t *testing.T) {
 // ~/.claude its claude-profile hides is not fallen back to, and can be
 // named.
 func TestCompareConfigRemoteGoesByTheProfileLists(t *testing.T) {
-	noTmux := filepath.Join(t.TempDir(), "no-tmux-here")
+	noTmux := testsock.TempDir(t)
 	said := func(stderr string) string {
 		for _, line := range strings.Split(stderr, "\n") {
 			if strings.HasPrefix(line, "comparing ") {

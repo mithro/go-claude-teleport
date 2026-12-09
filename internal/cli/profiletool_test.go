@@ -12,6 +12,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/remote"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/version"
 	"github.com/mithro/go-claude-teleport/test/fakeclaude/harness"
 )
@@ -85,7 +86,7 @@ func profileToolHome(t *testing.T) (home, far, old string, env []string, calls s
 	writeProfileTranscript(t, work, "/w/b", profB, "2026-01-02T00:00:00Z")
 	writeProfileTranscript(t, old, "/w/c", profC, "2026-01-03T00:00:00Z")
 	tool, calls := profileToolListing(t, "default", filepath.Join(home, ".claude"), "far", far, "work", work)
-	env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux"), tool}
+	env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + testsock.TempDir(t), tool}
 	return home, far, old, env, calls
 }
 
@@ -293,7 +294,7 @@ func TestASessionInAHiddenDefaultIsFoundFromInsideAndExplainedFromOutside(t *tes
 	work := profileDir(t, home, "work")
 	writeProfileTranscript(t, def, "/w/a", profA, "2026-01-01T00:00:00Z")
 	tool, _ := profileToolListing(t, "work", work) // ~/.claude exists and is not listed
-	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux"), tool}
+	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + testsock.TempDir(t), tool}
 
 	inside := append(env[:len(env):len(env)], "CLAUDE_CODE_SESSION_ID="+profA)
 	code, out, stderr := run(t, inside, "inspect")
@@ -356,7 +357,7 @@ func TestADuplicatedSessionFromTheOwnEnvironmentIsStillRefused(t *testing.T) {
 	work := profileDir(t, home, "work")
 	writeProfileTranscript(t, def, "/w/a", profA, "2026-01-01T00:00:00Z")
 	writeProfileTranscript(t, work, "/w/a", profA, "2026-01-01T00:00:00Z")
-	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + filepath.Join(home, "no-tmux"), "CLAUDE_CODE_SESSION_ID=" + profA}
+	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + testsock.TempDir(t), "CLAUDE_CODE_SESSION_ID=" + profA}
 	code, out, stderr := run(t, env, "inspect")
 	if code == ExitOK || !strings.Contains(stderr, "exists in 2 config dirs") || !strings.Contains(stderr, "--config-dir") {
 		t.Errorf("exit %d\n%s%s", code, out, stderr)
@@ -364,7 +365,7 @@ func TestADuplicatedSessionFromTheOwnEnvironmentIsStillRefused(t *testing.T) {
 
 	// A teleport started from inside the session (endpoints) asks the same.
 	remoteEnv, _ := testEnv(t)
-	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+filepath.Join(home, "no-tmux"))
+	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+testsock.TempDir(t))
 	target, opts, _ := remoteHost(t, remoteEnv)
 	code, out, stderr = run(t, env, append([]string{"--to", target, "--no-tmux"}, opts...)...)
 	if code == ExitOK || !strings.Contains(stderr, "exists in 2 config dirs") || !strings.Contains(stderr, "--config-dir") {

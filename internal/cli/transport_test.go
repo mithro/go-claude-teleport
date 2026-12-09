@@ -19,6 +19,7 @@ import (
 	"github.com/mithro/go-claude-teleport/internal/job"
 	"github.com/mithro/go-claude-teleport/internal/orchestrate"
 	"github.com/mithro/go-claude-teleport/internal/session"
+	"github.com/mithro/go-claude-teleport/internal/testsock"
 	"github.com/mithro/go-claude-teleport/internal/tmuxx"
 	"github.com/mithro/go-claude-teleport/internal/version"
 )
@@ -230,7 +231,7 @@ func TestEnvPaths(t *testing.T) {
 // fails (in this empty TMUX_TMPDIR) with discovery's own message instead.
 func TestRemoteServeWiresTmuxDialer(t *testing.T) {
 	env, _ := testEnv(t)
-	sockDir := t.TempDir()
+	sockDir := testsock.TempDir(t)
 	env = append(env, "TMUX_TMPDIR="+sockDir)
 	stdin := strings.NewReader(`{"id":1,"op":"inventory-tmux","args":{}}` + "\n")
 	var stdout, stderr bytes.Buffer
@@ -311,7 +312,7 @@ func placeholderProcess(t *testing.T, sid string) int {
 // sshd, dialled by the production dialTarget/remote.NewClient.
 func TestRemoteServeResolvesSuspendedSessions(t *testing.T) {
 	remoteEnv, remoteHome := testEnv(t)
-	sockDir := t.TempDir()
+	tmuxTmpdir, sockDir := fakeTmuxDir(t, "default")
 	sock := filepath.Join(sockDir, "default")
 	// A real socket, not a plain file: the probe enumerates live servers by
 	// the socket mode bit, which is what distinguishes a tmux socket from
@@ -330,7 +331,7 @@ func TestRemoteServeResolvesSuspendedSessions(t *testing.T) {
 		return nil, fmt.Errorf("no tmux server at %s", path)
 	}
 	t.Cleanup(func() { tmuxx.Dial = restore })
-	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+sockDir)
+	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+tmuxTmpdir)
 
 	proj := filepath.Join(remoteHome, ".claude", "projects", "-home-bob-work")
 	if err := os.MkdirAll(proj, 0o700); err != nil {
@@ -343,7 +344,7 @@ func TestRemoteServeResolvesSuspendedSessions(t *testing.T) {
 
 	target, opts, localHome := remoteHost(t, remoteEnv)
 	a := &app{
-		env:    parseEnv([]string{"HOME=" + localHome, "USER=alice", "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + filepath.Join(t.TempDir(), "no-tmux-here")}),
+		env:    parseEnv([]string{"HOME=" + localHome, "USER=alice", "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + testsock.TempDir(t)}),
 		logf:   t.Logf,
 		stdout: io.Discard, stderr: io.Discard,
 	}
