@@ -25,7 +25,7 @@ const (
 	PresentDifferent Status = "present-different"
 	FFCandidate      Status = "ff-candidate"
 	StagedMismatch   Status = "staged-mismatch"
-	// UpdateCandidate and StagedUpdate (protocol 7; see update.go): Dst
+	// UpdateCandidate and StagedUpdate (protocol 8; see update.go): Dst
 	// holds a repository file that differs from the manifest's but is
 	// still exactly what THIS job's Install placed there, so the source's
 	// newer copy may replace it. UpdateCandidate has no verified staged

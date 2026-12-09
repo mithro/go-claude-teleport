@@ -28,7 +28,7 @@ type (
 		// Ignored is optional on the wire: left out it is "" (gitx.IgnoredAll),
 		// the summary of everything.
 		Ignored gitx.IgnoredScope `json:"ignored"`
-		// Excludes is optional too (protocol 7): the transfer's --exclude
+		// Excludes is optional too (protocol 8): the transfer's --exclude
 		// patterns, which the gitignored summary leaves out so that it counts
 		// what --include-ignored would really add. Left out, nothing is
 		// excluded.
