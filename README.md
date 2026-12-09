@@ -834,23 +834,29 @@ not you run them from inside tmux:
   and points `$TMUX_TMPDIR` at an empty private directory, for the test
   binary and everything it starts. `internal/cli`, which reads those from
   the environment a test hands it, also refuses (panics) under test on an
-  environment that leads to a server no test started.
+  environment that leads to a server no test started. A test's own
+  `$TMUX_TMPDIR` must be a directory registered as its own
+  (`testsock.TempDir`, `testsock.Own` or `testsock.Dir`); a plain
+  `t.TempDir()` is refused.
 - A test that needs a real server starts its own (`testsock.TmuxServer`)
   with `-f /dev/null`, on a socket in a directory made for that test and
   always named with `-S`. The server is killed when the test ends, and the
-  test fails if it or a pane's process is still running afterwards.
+  test fails if it or a pane's process is still running afterwards. A
+  process that could not be identified (its start time could not be read)
+  is not checked, and the test's log says so.
 
 A unix socket's path is limited to about 107 bytes. When a test's temp
 directory is too long for one (a long `$TMPDIR`), its sockets go in a private
 directory under `$XDG_RUNTIME_DIR`, or else `/run/user/<uid>`, which is
 removed with them (`internal/testsock`); that fallback never writes in
-`/tmp`. No `TMPDIR` override is needed. With neither directory usable those tests skip, and
-under `CI=true` they fail instead. To check for timing-dependent failures,
-repeat just the `tmuxlive` tests:
+`/tmp`. No `TMPDIR` override is needed. With neither directory usable those
+tests skip, and under `CI=true` they fail instead. To check for
+timing-dependent failures, repeat just the `tmuxlive` tests:
 
 ```sh
-go test -race -count=20 -tags tmuxlive ./internal/tmuxx/ ./internal/remote/ ./internal/orchestrate/ \
-  -run 'TestLive|TestClient(RoundTrip|ContextTimeout)$|TestFreezerRestores|TestThaw(Fg|OwnerDied)$|TestStartTestServer'
+go test -race -count=20 -tags tmuxlive \
+  ./internal/tmuxx/ ./internal/remote/ ./internal/orchestrate/ ./internal/testsock/ \
+  -run 'TestLive|TestClient(RoundTrip|ContextTimeout)$|TestFreezerRestores|TestThaw(Fg|OwnerDied)$|TestStartTestServer|TestTmuxServer|TestStopTmuxServer'
 ```
 
 The tmux control-mode client is copied from
