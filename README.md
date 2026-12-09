@@ -758,8 +758,16 @@ here with `--from <host>` to inspect it locally).
   recognised by its `HEAD`, `objects` and `refs` — and the list of files
   is the one made at preflight, so files **created** on the source after
   the first attempt — new commits' objects included — are not picked up.
+  The destination recognises git directories on its own disk too, below
+  the repository's root: any directory holding `objects/`, `refs/` and a
+  `HEAD` that git would accept (`ref: refs/…` or an object id), whether or
+  not the transfer lists those files. So nothing is replaced in a
+  repository the transfer does not fully describe, and a directory
+  that merely holds files of those names (a `HEAD` with other content) is
+  not mistaken for one.
   When the source's repository itself changed (a commit, a moved ref, a
-  configuration change), `continue` stops at install and says so; the
+  configuration change, or a file the destination counts as part of a
+  git directory), `continue` stops at install and says so; the
   destination's repository and working tree stay as the job installed
   them. Abandon the job together with what it installed (`claude-teleport
   abandon <sid> --delete-destination-files`) and teleport again.
