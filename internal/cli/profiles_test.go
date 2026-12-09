@@ -400,6 +400,55 @@ func TestDestProfileFlags(t *testing.T) {
 	}
 }
 
+// With --from, --config-dir says where the session goes on this machine, so
+// --dest-profile or a different --dest-config-dir beside it is refused
+// rather than one of them being dropped; the same directory twice is let be,
+// and with --to (where --config-dir is the source's) nothing conflicts.
+func TestFromConfigDirConflictsWithDestFlags(t *testing.T) {
+	env := []string{"HOME=" + t.TempDir()}
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		wants []string
+	}{
+		{"--dest-profile", []string{"--from", "h.example", "--config-dir", "/home/a/.claude-a", "--dest-profile", "work"},
+			[]string{"--config-dir /home/a/.claude-a", "--dest-profile work", "give only one"}},
+		{"--dest-config-dir", []string{"--from", "h.example", "--config-dir", "/home/a/.claude-a", "--dest-config-dir", "/home/a/.claude-b"},
+			[]string{"--config-dir /home/a/.claude-a", "--dest-config-dir /home/a/.claude-b", "give only one"}},
+		{"flag order", []string{"--dest-profile", "work", "--from", "h.example", "--config-dir", "/home/a/.claude-a"},
+			[]string{"--config-dir", "--dest-profile", "give only one"}},
+	} {
+		code, _, stderr := run(t, env, tc.args...)
+		if code != ExitUsage {
+			t.Errorf("%s: exit %d, want %d: %s", tc.name, code, ExitUsage, stderr)
+		}
+		for _, w := range tc.wants {
+			if !strings.Contains(stderr, w) {
+				t.Errorf("%s: stderr lacks %q:\n%s", tc.name, w, stderr)
+			}
+		}
+	}
+
+	ok := []teleportFlags{
+		{From: "h", State: "auto", ConfigDir: "/home/a/.claude-a", DestConfigDir: "/home/a/.claude-a/"},
+		{From: "h", State: "auto", ConfigDir: "/home/a/.claude-a"},
+		{From: "h", State: "auto", DestProfile: "work"},
+		{To: "h", State: "auto", ConfigDir: "/home/a/.claude-a", DestProfile: "work"},
+		{To: "h", State: "auto", ConfigDir: "/home/a/.claude-a", DestConfigDir: "/home/b/.claude-b"},
+	}
+	for _, f := range ok {
+		if err := f.validate(nil, false); err != nil {
+			t.Errorf("%+v: %v", f, err)
+		}
+	}
+	// The same directory twice: it is where the session goes.
+	a := &app{env: map[string]string{"HOME": "/home/a"}, configDir: "/home/a/.claude-a"}
+	o, err := a.teleportOptions(ok[0], []string{fixtureSID})
+	if err != nil || o.DestConfigDir != "/home/a/.claude-a" || o.DestProfile != "" {
+		t.Errorf("--config-dir and --dest-config-dir naming one dir: %+v %v", o, err)
+	}
+}
+
 func TestContinueNotesAnIgnoredDestProfile(t *testing.T) {
 	stored := orchestrate.Options{DestConfigDir: "/home/b/.claude-pcb"}
 	notes, _, changed := continueFlags(stored, orchestrate.Options{DestProfile: "work"}, false)

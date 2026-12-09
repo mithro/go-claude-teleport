@@ -40,6 +40,11 @@ type teleportFlags struct {
 	JSON            bool
 	Verbose         bool
 	Quiet           bool
+
+	// ConfigDir is the persistent --config-dir (app.configDir), copied in
+	// by the root command before validate so the cross-flag rules can see
+	// it; nothing else reads it here.
+	ConfigDir string
 }
 
 var validStates = map[string]bool{"auto": true, "running": true, "suspended": true, "idle": true}
@@ -79,6 +84,18 @@ func (f *teleportFlags) validate(args []string, bare bool) error {
 	if f.SourceConfigDir != "" && !filepath.IsAbs(f.SourceConfigDir) {
 		return Exit(ExitUsage, "--source-config-dir %q must be absolute", f.SourceConfigDir)
 	}
+	// With --from this machine is the destination, so --config-dir already
+	// says where the session goes; --dest-profile or a different
+	// --dest-config-dir would contradict it, and one of the two would be
+	// silently dropped. The same directory twice says one thing and is let be.
+	if f.From != "" && f.ConfigDir != "" {
+		if f.DestProfile != "" {
+			return Exit(ExitUsage, "with --from this machine is the destination, so --config-dir %s and --dest-profile %s both say where the session goes: give only one (--dest-profile NAME for a profile claude-profile lists, or --config-dir DIR for a directory)", f.ConfigDir, f.DestProfile)
+		}
+		if f.DestConfigDir != "" && filepath.Clean(f.DestConfigDir) != filepath.Clean(f.ConfigDir) {
+			return Exit(ExitUsage, "with --from this machine is the destination, so --config-dir %s and --dest-config-dir %s both say where the session goes, and they differ: give only one (--config-dir DIR is enough)", f.ConfigDir, f.DestConfigDir)
+		}
+	}
 	if len(args) > 2 {
 		return Exit(ExitUsage, "too many arguments: expected [<session>] or <tmux-session> <window>")
 	}
@@ -107,6 +124,7 @@ func (a *app) rootCmd() *cobra.Command {
 		Args:          cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bare := len(args) == 0 && cmd.Flags().NFlag() == 0
+			tf.ConfigDir = a.configDir
 			if err := tf.validate(args, bare); err != nil {
 				return err
 			}

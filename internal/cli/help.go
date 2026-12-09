@@ -46,7 +46,8 @@ name the source's config dir:
   with --to    --config-dir DIR: only DIR is searched
   with --from  --source-config-dir DIR: DIR is searched as well, and a
                copy there is the one taken; --config-dir then names this
-               machine's config dir, where the session goes
+               machine's config dir, where the session goes (so it is
+               refused beside --dest-profile or another --dest-config-dir)
 
 Profiles (claude-profile, or any CLAUDE_CONFIG_DIR): the destination config
 dir is --dest-profile/--dest-config-dir if given, else where the session

@@ -153,7 +153,8 @@ session that is in several, name the source's config dir:
 - with `--from` (the source is the other machine): `--source-config-dir
   DIR`, which is searched as well as the profiles there, and a copy in it
   is the one taken. `--config-dir` then names this machine's config dir,
-  where the session goes.
+  where the session goes, so it is refused beside `--dest-profile` or a
+  different `--dest-config-dir`: give only one.
 
 ### Options
 
@@ -319,7 +320,8 @@ The destination config dir is chosen in this order, and the plan prints
 the choice and the reason (`config SRC -> DST`):
 
 1. `--dest-profile NAME` or `--dest-config-dir DIR` (with `--from`:
-   `--config-dir DIR`, since this machine is the destination; the other
+   `--config-dir DIR`, since this machine is the destination, and only
+   one of the three; the other
    machine is then the source, and `--source-config-dir DIR` says which
    of its config dirs the session is in, when it has to be said);
 2. wherever the session **already is** on the destination — a second copy

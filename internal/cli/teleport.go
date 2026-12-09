@@ -74,7 +74,8 @@ func (a *app) teleportOptions(f teleportFlags, args []string) (orchestrate.Optio
 	}
 	// With --from this host is the destination, so --config-dir (the local
 	// config dir) says where the session goes, exactly as it says where a
-	// session comes from with --to.
+	// session comes from with --to. validate refuses it beside --dest-profile
+	// or a different --dest-config-dir, so nothing given is dropped here.
 	if o.Direction == "from" && a.configDir != "" && o.DestProfile == "" && o.DestConfigDir == "" {
 		o.DestConfigDir = filepath.Clean(a.configDir)
 	}
