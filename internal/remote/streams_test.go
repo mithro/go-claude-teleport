@@ -157,8 +157,20 @@ func TestSendWritesRewriteTempFilesInJobDirNotTmp(t *testing.T) {
 	if _, err := io.Copy(io.Discard, r); err != nil {
 		t.Fatalf("send stream copy: %v", err)
 	}
+	// Read the job directory, not a glob of its path: the path has [x]*?
+	// in it, so a glob would match nothing and the check would never fail.
 	t.Cleanup(func() {
-		if left, _ := filepath.Glob(filepath.Join(job.Dir(src.DataDir, jobID), "rewrite-*.tmp")); len(left) != 0 {
+		entries, err := os.ReadDir(job.Dir(src.DataDir, jobID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left []string
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "rewrite-") && strings.HasSuffix(e.Name(), ".tmp") {
+				left = append(left, e.Name())
+			}
+		}
+		if len(left) != 0 {
 			t.Errorf("rewrite temp files left in the job dir after the send: %v", left)
 		}
 	})

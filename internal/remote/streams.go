@@ -129,11 +129,11 @@ func (l *Local) runStream(ctx context.Context, kind StreamKind, jobID, streamID 
 		// with it) never got to remove the file it was sending from. Any
 		// such file here is taken to be stale and removed. That relies on
 		// a job having one send at a time, which is how the pump runs
-		// them (one stream per attempt of the transfer step). A second
-		// send of the same job running alongside this one would not be
-		// broken by it: it keeps sending through the handle it has open
-		// on its unlinked file, and its own deferred remove then finds
-		// nothing. But a file still in use would no longer be stale.
+		// them (one stream per attempt of the transfer step). Were a
+		// second send of the same job running alongside this one, its
+		// file would be unlinked but the send not broken: it keeps
+		// sending through the handle it has open, and its own deferred
+		// remove becomes a no-op.
 		removeStaleRewriteFiles(jobDir)
 		v, err := l.planView(jobID)
 		if err != nil {
