@@ -361,6 +361,15 @@ func TestADuplicatedSessionFromTheOwnEnvironmentIsStillRefused(t *testing.T) {
 	if code == ExitOK || !strings.Contains(stderr, "exists in 2 config dirs") || !strings.Contains(stderr, "--config-dir") {
 		t.Errorf("exit %d\n%s%s", code, out, stderr)
 	}
+
+	// A teleport started from inside the session (endpoints) asks the same.
+	remoteEnv, _ := testEnv(t)
+	remoteEnv = append(remoteEnv, "TMUX_TMPDIR="+filepath.Join(home, "no-tmux"))
+	target, opts, _ := remoteHost(t, remoteEnv)
+	code, out, stderr = run(t, env, append([]string{"--to", target, "--no-tmux"}, opts...)...)
+	if code == ExitOK || !strings.Contains(stderr, "exists in 2 config dirs") || !strings.Contains(stderr, "--config-dir") {
+		t.Errorf("teleport from inside: exit %d\n%s%s", code, out, stderr)
+	}
 }
 
 // A re-run of a job with another --source-config-dir says the job keeps
