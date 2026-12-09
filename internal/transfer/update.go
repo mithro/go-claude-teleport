@@ -158,7 +158,7 @@ func hook(step, dst string) {
 // replaceByMovingAside does the same with a no-replace placement.
 func (v *validator) replacePlaced(stagingDir string, e Entry) error {
 	if v.gitPaths == nil {
-		v.gitPaths = NewGitPaths(v.m)
+		v.gitPaths = DestGitPaths(v.m, v.p.DataDir)
 	}
 	if !updatable(e, v.gitPaths) {
 		return fmt.Errorf("install %s: status %s — refusing: only a regular working-tree file of the repository is ever replaced by a newer copy", e.Dst, StagedUpdate)

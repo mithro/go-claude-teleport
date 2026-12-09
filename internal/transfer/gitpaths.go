@@ -1,14 +1,18 @@
 package transfer
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mithro/go-claude-teleport/internal/job"
 )
 
 // GitPaths tells, for the destination paths of ONE manifest, which are part
 // of a git directory rather than of a working tree. Both ends ask it — the
 // destination before it replaces a file (update.go), the driver when it
-// words a stop — so both answer alike, from the manifest alone.
+// words a stop — so both answer alike from the manifest; the destination
+// also counts what it sees itself (DestGitPaths).
 //
 // A path is in a git directory when
 //
@@ -26,16 +30,61 @@ import (
 //     objects and refs. That is a bare repository kept inside the working
 //     tree (testdata/remote.git), whose refs are as dependent on its
 //     objects as any other repository's.
+//
+// The destination asks DestGitPaths instead, which also looks at its own
+// disk and at the full manifest it saved: the manifest Install is given
+// may be a reduced one.
 type GitPaths struct {
 	roots []Root
 	heads map[string]bool // directories the manifest places a HEAD in
 	bare  map[string]bool // those of them that also have objects and refs
+
+	// onDisk also counts a directory that holds, on this host, a HEAD and
+	// the directories objects and refs (see gitDirOnDisk); disk keeps the
+	// directories found to be one.
+	onDisk bool
+	disk   map[string]bool
 }
 
 // NewGitPaths reads m's entries once.
 func NewGitPaths(m *Manifest) *GitPaths {
-	g := &GitPaths{roots: m.Roots, heads: map[string]bool{}, bare: map[string]bool{}}
-	for _, e := range m.Entries {
+	return newGitPaths(m.Roots, m.Entries)
+}
+
+// DestGitPaths is GitPaths as the destination must ask it, from what it
+// can see itself rather than from the manifest it was handed alone.
+//
+// The manifest Install places is not the whole transfer: the driver leaves
+// out what the destination now owns, and what this job installed and the
+// destination has changed since ("settled"). A bare repository's HEAD
+// changed on the destination is settled, so a reduced manifest has no HEAD
+// for it, and its refs would read as working-tree files; likewise a
+// submodule's index whose HEAD is not in the manifest is not known to be
+// an index. So the destination counts, besides m's entries,
+//
+//   - the entries of the full manifest it saved at manifest-diff
+//     (jobs/<id>/manifest.json), when that is this job's; and
+//   - every directory that is a git directory on its own disk: it holds a
+//     HEAD and the directories objects and refs.
+//
+// Each only ever adds paths, so neither can make a reduced manifest, a
+// missing or stale saved one, or a HEAD deleted on the destination turn
+// anything that is part of a git directory into a working-tree file.
+func DestGitPaths(m *Manifest, dataDir string) *GitPaths {
+	entries := m.Entries
+	if job.ValidateID(m.JobID) == nil {
+		if full, err := Load(filepath.Join(job.Dir(dataDir, m.JobID), "manifest.json")); err == nil && full.JobID == m.JobID {
+			entries = append(append([]Entry(nil), m.Entries...), full.Entries...)
+		}
+	}
+	g := newGitPaths(m.Roots, entries)
+	g.onDisk, g.disk = true, map[string]bool{}
+	return g
+}
+
+func newGitPaths(roots []Root, entries []Entry) *GitPaths {
+	g := &GitPaths{roots: roots, heads: map[string]bool{}, bare: map[string]bool{}}
+	for _, e := range entries {
 		if filepath.Base(e.Dst) == "HEAD" {
 			g.heads[filepath.Dir(filepath.Clean(e.Dst))] = true
 		}
@@ -44,7 +93,7 @@ func NewGitPaths(m *Manifest) *GitPaths {
 		return g
 	}
 	objects, refs := map[string]bool{}, map[string]bool{}
-	for _, e := range m.Entries {
+	for _, e := range entries {
 		for p := filepath.Clean(e.Dst); ; {
 			parent := filepath.Dir(p)
 			if parent == p {
@@ -95,11 +144,37 @@ func (g *GitPaths) InGitDir(dst string) bool {
 		if parent == p {
 			return false
 		}
-		if g.bare[parent] {
+		if g.bare[parent] || g.gitDirOnDisk(parent) {
 			return true
 		}
 		p = parent
 	}
+}
+
+// gitDirOnDisk reports, for a GitPaths that looks at the disk, whether dir
+// is a git directory here: it holds HEAD (anything but a directory) and the
+// directories objects and refs. That is what git itself requires of a
+// repository, bare or not.
+func (g *GitPaths) gitDirOnDisk(dir string) bool {
+	if !g.onDisk {
+		return false
+	}
+	if g.disk[dir] {
+		return true
+	}
+	// Only a yes is kept: Install places a repository's files one by one,
+	// so a directory that is not a git directory yet may be one later.
+	st, err := os.Lstat(filepath.Join(dir, "HEAD"))
+	if err != nil || st.IsDir() || !isDirAt(filepath.Join(dir, "objects")) || !isDirAt(filepath.Join(dir, "refs")) {
+		return false
+	}
+	g.disk[dir] = true
+	return true
+}
+
+func isDirAt(path string) bool {
+	st, err := os.Lstat(path)
+	return err == nil && st.IsDir()
 }
 
 // IsIndex reports whether dst is a git index file: the file named index
@@ -122,7 +197,7 @@ func (g *GitPaths) IsIndex(dst string) bool {
 			return false
 		}
 	}
-	if g.heads[filepath.Dir(c)] {
+	if g.heads[filepath.Dir(c)] || g.gitDirOnDisk(filepath.Dir(c)) {
 		return true
 	}
 	isGit := func(i int) bool { return i >= 0 && strings.EqualFold(parts[i], ".git") }

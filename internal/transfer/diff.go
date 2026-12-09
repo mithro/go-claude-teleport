@@ -178,7 +178,7 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 	}
 	var refusals []Refusal
 	var placed map[string]installedRecord // installed.json, read when first needed
-	var gitPaths *GitPaths                // what m says about git directories, likewise
+	var gitPaths *GitPaths                // where git directories are (DestGitPaths), likewise
 	for _, e := range m.Entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -265,7 +265,7 @@ func Diff(ctx context.Context, m *Manifest, stagingDir string, p session.Paths) 
 			if !e.FFAllowed {
 				out[e.ID] = PresentDifferent
 				if gitPaths == nil {
-					gitPaths = NewGitPaths(m)
+					gitPaths = DestGitPaths(m, p.DataDir)
 				}
 				if updatable(e, gitPaths) {
 					out[e.ID] = updateStatus(&placed, p.DataDir, m, stagingDir, e, sum, st.Mode().Perm(), staged)

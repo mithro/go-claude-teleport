@@ -131,8 +131,9 @@ type validator struct {
 	// installedRec is installed.json as replacePlaced read it, once per
 	// Install, and has kept up to date since (nil = not read yet).
 	installedRec map[string]installedRecord
-	// m is the manifest being installed, and gitPaths what it says about
-	// git directories (built on first use).
+	// m is the manifest being installed, and gitPaths where the git
+	// directories are, from m, the saved full manifest and the disk
+	// (DestGitPaths, built on first use).
 	m        *Manifest
 	gitPaths *GitPaths
 }

@@ -382,7 +382,7 @@ func (v *validator) recordPlaced(e Entry, createdDirs []string) {
 	rec.Attempt = v.m.Attempt
 	if rec.Kind == kindFile && filepath.Base(rec.Dst) == "index" {
 		if v.gitPaths == nil {
-			v.gitPaths = NewGitPaths(v.m)
+			v.gitPaths = DestGitPaths(v.m, v.p.DataDir)
 		}
 		if v.gitPaths.IsIndex(rec.Dst) {
 			rec.IndexSum = indexDigest(rec.Dst)
