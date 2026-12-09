@@ -382,6 +382,35 @@ func TestPreflightFromASourceThatHidesItsDefault(t *testing.T) {
 	}
 }
 
+// --from a source that has the session in two config dirs: it is refused
+// as ambiguous, the error names the flag that picks one for a --from, and
+// --source-config-dir picks it.
+func TestPreflightFromASourceWithTwoCopies(t *testing.T) {
+	src := newHost(t, "big-storage.example", "bob", nil)
+	dst := newHost(t, "laptop.example", "alice", nil)
+	srcWork := addProfile(t, src, "work")
+	cwd := filepath.Join(src.paths.Home, "proj")
+	seedSession(t, src, cwd)
+	seedSessionIn(t, srcWork, cwd)
+
+	o := baseOptions()
+	o.Direction, o.Target = "from", "bob@big-storage.example"
+	_, err := Preflight(context.Background(), o, src.ep, dst.ep, sid)
+	if err == nil || !strings.Contains(err.Error(), "exists in 2 config dirs") || !strings.Contains(err.Error(), "--source-config-dir DIR") {
+		t.Fatalf("two copies on the source: want a refusal naming --source-config-dir, got %v", err)
+	}
+
+	src.ep = remote.NewLocal(src.paths, selfExe(t), src.opts)
+	o.SourceConfigDir = srcWork.ConfigDir
+	p, err := Preflight(context.Background(), o, src.ep, dst.ep, sid)
+	if err != nil {
+		t.Fatalf("--source-config-dir: %v", err)
+	}
+	if p.Options.SourceConfigDir != srcWork.ConfigDir {
+		t.Errorf("--source-config-dir picks the copy: source %q", p.Options.SourceConfigDir)
+	}
+}
+
 // The fork check looks where nothing else does: a copy of the session in
 // a ~/.claude the destination hides is still a copy a plain `claude
 // --resume` there finds. Sending the session to another profile is
