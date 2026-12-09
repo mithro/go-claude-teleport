@@ -570,7 +570,7 @@ here with `--from <host>` to inspect it locally).
   | unchanged | as installed | nothing to do |
   | unchanged | changed (edited by hand) | left alone: the destination's version stands, and it is not compared again |
   | unchanged | gone | installed again |
-  | changed | as installed | the newer copy is sent and replaces it — nothing is lost, the replaced content came from the source |
+  | changed | as installed | the newer copy is sent and replaces it; the replaced content came from the source (but a program that has the file open loses what it writes afterwards, see below) |
   | changed | changed | stops at install and names the file; neither version is overwritten |
   | changed | gone | the newer copy is installed |
   | deleted | any | stops at capture and names the file: a job in progress cannot carry a deletion |
@@ -613,6 +613,16 @@ here with `--from <host>` to inspect it locally).
   the replacement of its neighbour stops until it is moved away. The plan
   of a teleport warns when the tree it is about to send contains a file
   with one of those names: it travels like any other file.
+
+  **A program that has the file open while it is replaced writes to the
+  old copy.** The replacement changes which file the name refers to (as
+  `git checkout` does); a process that opened the file before — a log it
+  appends to, a SQLite database, a memory-mapped file — still holds the
+  displaced copy. What it writes before that copy has been checked is
+  seen and stops the install, as above; what it writes after is written
+  to a copy that has already been removed, so it is lost, and the file at
+  the path does not show it. Stop such a program on the destination
+  before running `continue`.
 
   When a `continue` replaced files it prints one warning: the updated
   files arrived, but files **created** on the source after the transfer

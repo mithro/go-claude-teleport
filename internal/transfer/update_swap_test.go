@@ -355,3 +355,37 @@ func TestReplaceRefusesWhatIsNotARegularFile(t *testing.T) {
 		}
 	}
 }
+
+// A known limit, pinned so that the README's wording stays true: a program
+// that opened the file before the replacement and writes to it afterwards
+// writes to the displaced copy, which is removed; the write is lost and the
+// file at the path is the source's newer copy. Inherent to replacing a file
+// by name (git checkout does the same).
+func TestAWriteThroughADescriptorOpenedBeforeTheReplacementIsLost(t *testing.T) {
+	for name, exch := range map[string]bool{"exchange": true, "fallback": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newSwapFixture(t)
+			if !exch {
+				fallback(t)
+			}
+			var fd *os.File
+			at(t, "ready", func(dst string) {
+				var err error
+				if fd, err = os.OpenFile(dst, os.O_WRONLY|os.O_APPEND, 0); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if err := f.install(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fd.WriteString(" + appended by a program that had it open"); err != nil {
+				t.Fatal(err)
+			}
+			fd.Close()
+			if got := mustRead(t, f.dst); got != v2 {
+				t.Errorf("the path holds %q, want the newer copy %q", got, v2)
+			}
+			f.noLeftovers(t)
+		})
+	}
+}

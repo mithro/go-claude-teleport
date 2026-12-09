@@ -15,8 +15,12 @@ import (
 // copy is still, byte for byte and mode for mode, the file this job's own
 // Install placed there, the job is still in progress, and the source has a
 // newer one (a `continue` after the source was thawed and worked on).
-// Replacing it loses nothing — the content being replaced came from the
-// source in the first place.
+// The content being replaced came from the source in the first place, so
+// replacing it loses none of the destination's work on the file — except a
+// write through a descriptor opened before the replacement and made after
+// the displaced copy was checked: that lands in the removed copy and is
+// lost (a log file, a SQLite database, an mmap). That is inherent in
+// replacing a file by name; git checkout does the same.
 //
 // The licence is the destination's own record, jobs/<id>/installed.json
 // (ruling R-P3-B1f N3 made it the licence to delete; here it is the licence
@@ -371,7 +375,9 @@ func replaceByMovingAside(e Entry, dst, fresh, aside string, was fileState) erro
 	os.Remove(fresh)
 	if errors.Is(err, os.ErrExist) {
 		// aside is verified to be the copy this job installed, whose
-		// content came from the source: removing it loses nothing.
+		// content came from the source: removing it loses nothing but a
+		// write through a descriptor opened earlier (see the top of
+		// this file).
 		os.Remove(aside)
 		return fmt.Errorf("install %s: something appeared at the path while the copy this job installed was being replaced; it was kept, and the newer copy from the source was not installed over it", e.Dst)
 	}

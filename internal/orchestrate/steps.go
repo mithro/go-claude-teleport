@@ -437,7 +437,8 @@ func endpointPaths(ep remote.Endpoint) session.Paths {
 //	unchanged  changed                       present-different   settled: left as it is
 //	unchanged  gone                          absent              sent and installed again
 //	changed    as installed                  update-candidate,   the newer copy is sent and
-//	                                         then staged-update  replaces it (nothing is lost)
+//	                                         then staged-update  replaces it (see update.go for
+//	                                                             a write through an open file)
 //	changed    changed                       present-different   install stops and names the
 //	                                                             file (changedSinceInstall)
 //	changed    gone                          absent              the newer copy is installed
