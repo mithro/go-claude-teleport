@@ -257,7 +257,7 @@ func TestFoldInstalledIDsRecordsUpdates(t *testing.T) {
 // this job installed, with a recorded hash the manifest no longer has,
 // that the destination reports present-different.
 func TestChangedSinceInstallNamesOnlyFilesItCanSpeakFor(t *testing.T) {
-	m := &transfer.Manifest{Entries: []transfer.Entry{
+	m := &transfer.Manifest{Attempt: "attempt-1", Entries: []transfer.Entry{
 		{ID: 0, Dst: "/r/never-installed", Category: session.CatRepo, SHA256: "h0-now"},
 		{ID: 1, Dst: "/r/both", Category: session.CatRepo, SHA256: "h1-now"},
 		{ID: 2, Dst: "/r/w/both", Category: session.CatWorktree, SHA256: "h2-now"},
@@ -292,7 +292,7 @@ func TestChangedSinceInstallNamesOnlyFilesItCanSpeakFor(t *testing.T) {
 			t.Errorf("error lacks %q: %v", want, err)
 		}
 	}
-	for _, not := range []string{"never-installed", "dest-only", "no-hash", "updatable", "x.jsonl", ".git/index"} {
+	for _, not := range []string{"never-installed", "dest-only", "no-hash", "updatable", "x.jsonl", ".git/index", "older claude-teleport"} {
 		if strings.Contains(err.Error(), not) {
 			t.Errorf("error names %s: %v", not, err)
 		}
@@ -312,5 +312,24 @@ func TestChangedSinceInstallNamesOnlyFilesItCanSpeakFor(t *testing.T) {
 	}
 	if err != nil && (strings.Contains(err.Error(), "/r/both") || strings.Contains(err.Error(), "changed on the destination")) {
 		t.Errorf("the repository stop speaks of working-tree files: %v", err)
+	}
+}
+
+// A job planned by a claude-teleport from before attempts has a manifest
+// without one: no destination record can license a replacement for it, so
+// the stop also names that cause, and its remedy.
+func TestChangedSinceInstallNamesAnOlderJob(t *testing.T) {
+	m := &transfer.Manifest{Entries: []transfer.Entry{{ID: 1, Dst: "/r/both", Category: session.CatRepo, SHA256: "h1-now"}}}
+	st := map[int]transfer.Status{1: transfer.PresentDifferent}
+	p := &Plan{InstalledIDs: []int{1}, InstalledHashes: map[int]string{1: "h1-then"}}
+	r := &runner{p: p, j: &job.Journal{ID: sid}, logf: t.Logf}
+	err := r.changedSinceInstall(m, st, map[int]bool{})
+	if err == nil {
+		t.Fatal("no stop")
+	}
+	for _, want := range []string{"/r/both", "or the job was started by an older claude-teleport", "abandon " + sid + " --delete-destination-files"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
 	}
 }

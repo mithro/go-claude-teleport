@@ -530,7 +530,9 @@ func (r *runner) settled(ctx context.Context, m *transfer.Manifest, st map[int]t
 // update-candidate or staged-update, and is replaced). Usually that is an
 // edit made on the destination, so both hosts changed it — but the driver
 // cannot tell that from the destination having no usable record of the
-// install, and the message does not claim to.
+// install, and the message does not claim to. One cause it can tell: a
+// manifest without an Attempt was planned by a claude-teleport from before
+// attempts, and no record licenses a replacement for it.
 //
 // Left to the destination, either would end in the same place — Install
 // refuses a present-different entry — but with a message about --force and
@@ -562,6 +564,12 @@ func (r *runner) changedSinceInstall(m *transfer.Manifest, st map[int]transfer.S
 	if len(repo) > 0 {
 		return fmt.Errorf("install: the source's repository changed after this job installed it on %s (new commits, or changed refs or configuration: %s). `continue` sends the content of the files that were listed when the transfer was planned and cannot carry repository history, so nothing was installed again and the destination's repository is as this job left it. Abandon this job together with what it installed (claude-teleport abandon %s --delete-destination-files) and teleport again. The abandon deletes only what is still as this job left it: whatever was changed or added on the destination since is kept, and has to be moved away by hand before the next teleport",
 			r.p.DestInfo.Hostname, someOf(repo, 5), r.j.ID)
+	}
+	if len(files) > 0 && m.Attempt == "" {
+		// Planned by a claude-teleport from before attempts: no record
+		// licenses a replacement for it, so every such file stops here.
+		return fmt.Errorf("install: %d file(s) this job installed are newer on the source, and the destination's copy is not the one this job is recorded as having installed there (it was changed on the destination too, or the destination has no usable record of installing it, or the job was started by an older claude-teleport), so neither is overwritten: %s. To take the source's version, move the destination's copy out of the way and run continue again; if the job was started by an older claude-teleport, abandon it together with what it installed (claude-teleport abandon %s --delete-destination-files) and teleport again",
+			len(files), someOf(files, 10), r.j.ID)
 	}
 	if len(files) > 0 {
 		return fmt.Errorf("install: %d file(s) this job installed are newer on the source, and the destination's copy is not the one this job is recorded as having installed there (it was changed on the destination too, or the destination has no usable record of installing it), so neither is overwritten: %s. To take the source's version, move the destination's copy out of the way and run continue again",
