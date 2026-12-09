@@ -42,6 +42,18 @@ type Endpoint interface {
 	SessionExtras(ctx context.Context, id session.ID, pm session.PathMap) (*transfer.InstallExtras, error)
 	ManifestDiff(ctx context.Context, m *transfer.Manifest, jobID string) (map[int]transfer.Status, error)
 	PutInstallExtras(ctx context.Context, jobID string, extra transfer.InstallExtras) error
+	// OpenStream opens a bulk stream. streamID gives its direction, and a
+	// stream goes one way only:
+	//
+	//   - "send:<n>": this host produces the data. The caller reads it and
+	//     never writes. Close reports whether the host finished cleanly, so
+	//     read to EOF first: a stream closed before that is stopped
+	//     part-way and its Close reports ErrStreamAbandoned.
+	//   - "recv:<n>": the caller writes the data and Close reports whether
+	//     the host took it all. Nothing comes back: Read only waits for the
+	//     host to finish and then returns no data and an error, which is
+	//     io.EOF or, from some implementations, the host's failure. Close
+	//     is what says how the host did, not Read.
 	OpenStream(ctx context.Context, kind StreamKind, jobID, streamID string) (io.ReadWriteCloser, error)
 	Install(ctx context.Context, m *transfer.Manifest, jobID string) (*transfer.InstallReport, error)
 	GitAttach(ctx context.Context, plan *gitx.Plan, jobID string) error
