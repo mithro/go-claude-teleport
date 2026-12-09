@@ -108,8 +108,8 @@ jobs:
           - {arch: arm64, binarch: arm64, runner: ubuntu-24.04-arm, platform: linux/arm64,
              suites: [trixie, forky, sid]}
           # fatbuild.py's arm is ARMv6 (GOARM=6), so it also runs on
-          # Raspbian's ARMv6 Raspberry Pis. The arm64 runners execute armhf
-          # natively.
+          # Raspbian's ARMv6 Raspberry Pis. Not every arm64 runner host
+          # executes armhf natively, so the install test registers QEMU's.
           - {arch: armhf, binarch: arm, runner: ubuntu-24.04-arm, platform: linux/arm/v7,
              suites: [trixie, forky, sid, raspbian-trixie, raspbian-forky]}
           # No riscv64 runner: its install test runs under QEMU.
@@ -191,8 +191,24 @@ jobs:
           BINARY_VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "$ARCH" = riscv64 ]; then
-            docker run --privileged --rm tonistiigi/binfmt --install riscv64
+          # Register QEMU for every platform the runner can't be relied on to
+          # execute itself. riscv64 has no runner. armhf runs on the arm64
+          # runners, but not every arm64 host executes 32-bit ARM (AArch32)
+          # code: on some the container fails with "exec format error". amd64
+          # and arm64 are the runners' own; i386 runs on the amd64 kernel.
+          case "$PLATFORM" in
+            linux/riscv64) emu=riscv64 ;;
+            linux/arm/*)   emu=arm ;;
+            *)             emu= ;;
+          esac
+          if [ -n "$emu" ]; then
+            docker run --privileged --rm tonistiigi/binfmt --install "$emu"
+          fi
+          # Fail here, with a clear message, if the platform still can't run.
+          first="${SUITES%% *}"
+          if ! docker run --rm --platform "$PLATFORM" "debian:${first#raspbian-}" true; then
+            echo "::error::this $(uname -m) runner can't run $PLATFORM containers (binfmt: ${emu:-none installed})"
+            exit 1
           fi
           for suite in $SUITES; do
             # A Raspbian suite's package is tested in Debian armhf of the same
