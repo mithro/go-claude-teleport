@@ -63,7 +63,7 @@ func (p *Plan) renderConfigDirs(w io.Writer) {
 	if plain && len(p.SourceInfo.Profiles) <= 1 && len(p.DestInfo.Profiles) <= 1 {
 		return
 	}
-	fmt.Fprintf(w, "  config %s -> %s\n", describeDir(p.SourceInfo.Home, src), describeDir(p.DestInfo.Home, dst))
+	fmt.Fprintf(w, "  config %s -> %s\n", describeDir(p.SourceInfo.Profiles, p.SourceInfo.Home, src), describeDir(p.DestInfo.Profiles, p.DestInfo.Home, dst))
 	if p.DestConfigWhy != "" {
 		fmt.Fprintf(w, "         destination: %s\n", p.DestConfigWhy)
 	}

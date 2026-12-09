@@ -227,15 +227,20 @@ func TestE2EProfileStartConfirmsInTheProfile(t *testing.T) {
 }
 
 // ~/.claude is a symlink to a profile directory on a host whose `claude`
-// is claude-profile's launcher: the directory is fine, only the name
-// "default" is reserved. The session goes in under the profile's name,
-// whether it is new there or already in that directory.
-func TestBindDestUsesTheProfileNameOfASymlinkedDefault(t *testing.T) {
+// is claude-profile's launcher. The profile is then Claude Desktop's
+// directory under another name: claude-profile lists it as reserved and
+// its launcher starts and resumes nothing in it, under either name. So
+// there is no name to put the session in under (this test used to expect
+// the profile's: the teleport then installed everything and failed at its
+// start step). It is refused at preflight, by default and by either name,
+// whether or not the session is already there, and another profile works.
+func TestBindDestRefusesASymlinkedDefaultUnderClaudeProfile(t *testing.T) {
 	dst := newHost(t, "big-storage.example", "bob", nil)
 	if err := os.RemoveAll(dst.paths.ConfigDir); err != nil {
 		t.Fatal(err)
 	}
 	work := addProfile(t, dst, "work")
+	other := addProfile(t, dst, "other")
 	if err := os.Symlink(work.ConfigDir, dst.paths.ConfigDir); err != nil {
 		t.Fatal(err)
 	}
@@ -252,24 +257,55 @@ func TestBindDestUsesTheProfileNameOfASymlinkedDefault(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if pr, ok := session.FindProfile(hi.Profiles, "work"); !ok || !pr.Reserved {
+			t.Fatalf("the host must report work as reserved: %+v", hi.Profiles)
+		}
 		hi.HasClaudeProfile, hi.ClaudeIsProfileLauncher = true, true
+		for name, o := range map[string]Options{
+			"no flag":                {},
+			"--dest-profile default": {DestProfile: "default"},
+			"--dest-profile work":    {DestProfile: "work"},
+			"--dest-config-dir work": {DestConfigDir: work.ConfigDir},
+		} {
+			dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+			p := &Plan{DestInfo: hi, Session: &session.Session{ID: session.ID(sid)}}
+			p.SourceInfo.Home = "/home/alice"
+			p.Options.SourceConfigDir = "/home/alice/.claude"
+			var re *RefusedError
+			err := p.bindDest(context.Background(), o, dst.ep)
+			if !asRefused(err, &re) {
+				t.Errorf("already there %v, %s: want a refusal, got %v (dest %q)", already, name, err, p.Options.DestConfigDir)
+				continue
+			}
+			for _, w := range []string{"Claude Desktop", "--dest-profile", ": other)"} {
+				if !strings.Contains(re.Reason, w) {
+					t.Errorf("already there %v, %s: refusal lacks %q: %s", already, name, w, re.Reason)
+				}
+			}
+			if dst.ep.Paths().ConfigDir != dst.paths.ConfigDir {
+				t.Errorf("%s: a refused destination re-rooted the endpoint", name)
+			}
+		}
+		if already {
+			continue // the session is in the reserved directory: elsewhere would fork it
+		}
+		dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
 		p := &Plan{DestInfo: hi, Session: &session.Session{ID: session.ID(sid)}}
 		p.SourceInfo.Home = "/home/alice"
-		p.Options.SourceConfigDir = "/home/alice/.claude"
-		if err := p.bindDest(context.Background(), Options{}, dst.ep); err != nil {
-			t.Fatalf("already there %v: %v", already, err)
+		if err := p.bindDest(context.Background(), Options{DestProfile: "other"}, dst.ep); err != nil || p.Options.DestConfigDir != other.ConfigDir {
+			t.Errorf("a profile that is not reserved must work: %v (dest %q)", err, p.Options.DestConfigDir)
 		}
-		if p.Options.DestConfigDir != work.ConfigDir || !strings.Contains(p.DestConfigWhy, "same directory") {
-			t.Errorf("already there %v: dest %q (%s), want the work profile", already, p.Options.DestConfigDir, p.DestConfigWhy)
-		}
-		// Asked for by name, the reserved default is still refused.
-		dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
-		q := &Plan{DestInfo: hi, Session: &session.Session{ID: session.ID(sid)}}
-		q.SourceInfo.Home = "/home/alice"
-		var re *RefusedError
-		if err := q.bindDest(context.Background(), Options{DestProfile: "default"}, dst.ep); !asRefused(err, &re) {
-			t.Errorf("already there %v: --dest-profile default must be refused, got %v", already, err)
-		}
+	}
+	// Without the launcher the same host takes the session in ~/.claude:
+	// a plain `claude` resumes there.
+	dst.ep = remote.NewLocal(dst.paths, selfExe(t), dst.opts)
+	hi, _ := dst.ep.Hello(context.Background())
+	hi.ClaudeIsProfileLauncher = false
+	p := &Plan{DestInfo: hi, Session: &session.Session{ID: session.ID(sid)}}
+	p.SourceInfo.Home = "/home/alice"
+	p.Options.SourceConfigDir = "/home/alice/.claude"
+	if err := p.bindDest(context.Background(), Options{}, dst.ep); err != nil {
+		t.Errorf("without claude-profile's launcher: %v", err)
 	}
 }
 
@@ -378,7 +414,9 @@ func TestBindDestRefusesTheReservedDefaultUnderClaudeProfile(t *testing.T) {
 	if !asRefused(err, &re) {
 		t.Fatalf("want a refusal, got %v", err)
 	}
-	for _, w := range []string{"claude-profile", "--dest-profile", "default, pcb", "Claude Desktop"} {
+	// The profiles to choose from are the ones the launcher will start
+	// a session in: not default, which is what is being refused.
+	for _, w := range []string{"claude-profile", "--dest-profile", ": pcb)", "Claude Desktop"} {
 		if !strings.Contains(re.Reason, w) {
 			t.Errorf("refusal lacks %q: %s", w, re.Reason)
 		}

@@ -27,6 +27,26 @@ type Paths struct {
 	GlobalJSON       string // ~/.claude.json, or <ConfigDir>/.claude.json when CLAUDE_CONFIG_DIR is set
 	DataDir          string // claude-teleport data dir (jobs/, staging/)
 	ProcRoot         string // where /proc is mounted; tests point it at a fixture tree
+	// Profiles asks this host's claude-profile which directories are
+	// profiles (ProfileSource); nil where there is nobody to ask, and the
+	// naming pattern decides. It needs a process and the environment, so
+	// internal/cli sets it, like ConfigDirFromEnv, and every Paths derived
+	// from this one shares it: one process asks once.
+	//
+	// It does not cross the wire: each host asks its own claude-profile,
+	// and what it learns crosses as HostInfo.Profiles. A Paths received
+	// from another host is never used to discover profiles.
+	Profiles *ProfileSource `json:"-"`
+	// Named records that something chose this config dir on purpose
+	// although the environment did not set CLAUDE_CONFIG_DIR: the driver
+	// re-rooted an endpoint here (WithConfigDir), or the session being
+	// asked about is the one this very process runs inside. It matters
+	// for one directory only, a $HOME/.claude that the host's
+	// claude-profile hides (OwnHidden): named, it is searched and listed
+	// like any other. Unlike ConfigDirFromEnv it says nothing about where
+	// the global config is. It does not cross the wire: each side knows
+	// for itself what it was told.
+	Named bool `json:"-"`
 }
 
 // NewPaths computes Paths from the environment inputs. configDir is the
