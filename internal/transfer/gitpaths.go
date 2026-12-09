@@ -173,8 +173,9 @@ func (g *GitPaths) InGitDir(dst string) bool {
 // gitDirOnDisk reports, for a GitPaths that looks at the disk, whether dir
 // is a git directory here, by the test git itself applies to a candidate
 // directory: the directories objects and refs, and a HEAD that is either a
-// symbolic ref ("ref: refs/…", or a symlink into refs/) or an object id (40
-// or 64 hex digits). A HEAD file with other content does not make one, so
+// symbolic ref ("ref: refs/…", or a symlink into refs/) or begins with an
+// object id (40 hex digits or more). A HEAD file with other content does
+// not make one, so
 // an ordinary directory that happens to hold files of those names is not
 // taken for a repository.
 func (g *GitPaths) gitDirOnDisk(dir string) bool {
@@ -197,7 +198,9 @@ func isDirAt(path string) bool {
 }
 
 // validHEAD is git's validate_headref: a symlink to refs/…, or a regular
-// file that holds "ref:" followed by refs/…, or an object id.
+// file that holds "ref:" followed by refs/…, or begins with an object id.
+// Checked against git 2.47's own answer (`git rev-parse --git-dir` in such a
+// directory) for each case in TestAGitDirectoryOnDiskNeedsAValidHEAD.
 func validHEAD(path string) bool {
 	st, err := os.Lstat(path)
 	if err != nil {
@@ -218,15 +221,13 @@ func validHEAD(path string) bool {
 	buf := make([]byte, 256)
 	n, _ := io.ReadFull(f, buf)
 	s := string(buf[:n])
+	// As git: after "ref:" any of git's whitespace (space, \t, \n, \r — not
+	// \v or \f) is skipped; an object id is read from the start of the file
+	// and nothing after it is looked at.
 	if rest, ok := strings.CutPrefix(s, "ref:"); ok {
-		return strings.HasPrefix(strings.TrimLeft(rest, " \t"), "refs/")
+		return strings.HasPrefix(strings.TrimLeft(rest, " \t\n\r"), "refs/")
 	}
-	for _, size := range []int{64, 40} {
-		if len(s) >= size && isHex(s[:size]) && (len(s) == size || strings.ContainsRune(" \t\r\n", rune(s[size]))) {
-			return true
-		}
-	}
-	return false
+	return len(s) >= 40 && isHex(s[:40])
 }
 
 func isHex(s string) bool {
